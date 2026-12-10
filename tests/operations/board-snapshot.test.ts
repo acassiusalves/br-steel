@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { newerSnapshot } from '@/app/producao/quadro/board-snapshot';
+import { finishToast, newerSnapshot } from '@/app/producao/quadro/board-snapshot';
 import type { BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
 
 const snap = (asOf: string): BoardSnapshot => ({ board: { columns: [], cards: [], lossReasons: [], actorWorker: null }, asOf });
@@ -17,5 +17,19 @@ describe('quadro mais recente (chamado nº 6)', () => {
     const b = snap('2026-12-07T12:58:36.000Z');
     expect(newerSnapshot(null, a)).toBe(a);
     expect(newerSnapshot(a, b)).toBe(b);
+  });
+});
+
+describe('aviso da finalização (chamado nº 8)', () => {
+  const snapWith = (cards: { id: string; column: string }[]): BoardSnapshot =>
+    ({ board: { columns: [], cards: cards as BoardSnapshot['board']['cards'], lossReasons: [], actorWorker: null }, asOf: '2026-12-10T12:00:00.000Z' });
+
+  it('avisa quando a OP foi junto para Concluído', () => {
+    expect(finishToast(snapWith([{ id: 'op-1', column: 'concluido' }]), 'op-1')).toBe('OS finalizada e OP concluída.');
+  });
+
+  it('mantém o aviso de hoje quando a OP continua no quadro ou não veio no quadro', () => {
+    expect(finishToast(snapWith([{ id: 'op-1', column: 'fase-dobra' }]), 'op-1')).toBe('OS finalizada.');
+    expect(finishToast(snapWith([]), 'op-1')).toBe('OS finalizada.');
   });
 });

@@ -16,7 +16,7 @@ import { Textarea } from '@/components/ui/textarea';
 import * as svc from '@/services/production-kanban-service';
 import { formatMinutes } from '@/lib/pcp/business-time';
 import type { Board, BoardCard, BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
-import { newerSnapshot } from './board-snapshot';
+import { finishToast, newerSnapshot } from './board-snapshot';
 
 const STEP_STYLE: Record<string, string> = {
   executada: 'bg-green-100 text-green-800 border-green-200 dark:bg-green-950 dark:text-green-200',
@@ -201,9 +201,9 @@ export default function BoardClient() {
 
   React.useEffect(() => subscribeOperation(svc.getBoard, s => { apply(s); setError(null); }, e => setError(e.message)), [apply]);
 
-  const act = (key: string, run: () => Promise<BoardSnapshot>, done: string) => {
+  const act = (key: string, run: () => Promise<BoardSnapshot>, done: string | ((next: BoardSnapshot) => string)) => {
     setBusy(key);
-    run().then(next => { apply(next); toast({ title: done }); })
+    run().then(next => { apply(next); toast({ title: typeof done === 'string' ? done : done(next) }); })
       .catch(e => toast({ variant: 'destructive', title: 'Não foi possível concluir', description: e instanceof Error ? e.message : undefined }))
       .finally(() => setBusy(null));
   };
@@ -226,7 +226,7 @@ export default function BoardClient() {
       const next = await svc.finishStep(card.id, card.allowed.finishStepId!, { lossQuantity: Number(loss.quantity) || 0, lossReasonId: loss.reasonId || null, notes: loss.notes.trim() || null });
       setFinishing(null);
       return next;
-    }, 'OS finalizada.');
+    }, next => finishToast(next, card.id));
   };
 
   if (error && !board) return <DashboardLayout><div className="p-6 text-destructive">{error}</div></DashboardLayout>;

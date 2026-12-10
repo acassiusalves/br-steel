@@ -7,3 +7,8 @@ import type { BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
 export function newerSnapshot(current: BoardSnapshot | null, next: BoardSnapshot): BoardSnapshot {
   return current && Date.parse(current.asOf) > Date.parse(next.asOf) ? current : next;
 }
+
+/** Aviso da finalização: diz quando a OP foi junto para Concluído (chamado nº 8). */
+export function finishToast(snapshot: BoardSnapshot, cardId: string): string {
+  return snapshot.board.cards.find(c => c.id === cardId)?.column === 'concluido' ? 'OS finalizada e OP concluída.' : 'OS finalizada.';
+}
