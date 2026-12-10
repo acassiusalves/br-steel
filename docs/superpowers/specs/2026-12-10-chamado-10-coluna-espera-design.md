@@ -17,7 +17,8 @@ exceção das importadas do iApp. Em 10/12/2026 não havia card nessa coluna.
 
 1. **Vale só para a Check Q/Q Corte.** As outras colunas Check Q/Q continuam como hoje.
 2. **"Coluna de espera" é uma marcação por fase**, `production_phases.waits`. Outras fases podem virar espera depois
-   sem mudar código.
+   sem mudar código. A espera vale quando a OP tem exatamente uma OS na fase. Com mais de uma OS da mesma OP na
+   fase, ela se comporta como as outras: nada começa sozinho e o crachá segue o `asks_badge` da fase.
 3. **A OS de espera não tem funcionário.** Ela leva a marcação `production_order_steps.waiting`, e a regra do banco
    passa a aceitar OS de espera sem funcionário. Isso exige uma migration, aplicada em produção com autorização.
 
@@ -103,8 +104,17 @@ fase de check só durante o teste. Ele confere:
 - o quadro mostra `waiting` e não oferece iniciar, finalizar nem pausar;
 - `allowed.moveTo` aponta a próxima fase;
 - o card passa para a Dobra com o crachá: a OS de espera fica `executada` e a da Dobra começa com o dobrador;
-- os eventos e as auditorias trazem a marca `waiting`;
-- o tempo da OS de espera vai para `waitMinutes`, e `runMinutes` fica nulo.
+- os eventos `start` e `finish` trazem `{ automatic, waiting }` no `payload`; as auditorias não têm `payload`, então não levam a marca;
+- o tempo da OS de espera vai para `waitMinutes`, e `runMinutes` fica nulo;
+- a OS da fase seguinte tem a OS de espera como anterior, como nas OPs reais, e o card sai para uma fase com crachá;
+- mover de novo para a coluna de espera não falha e não grava um segundo evento `start`;
+- mover para Concluído uma OP cuja única OS restante é a de espera deixa a OS `executada`, com `finished_at` e evento
+  `finish` com `{ automatic: true, waiting: true }`;
+- enquanto a OS espera, o quadro devolve `waitMinutes` numérico e `runMinutes` nulo;
+- a coluna do quadro não informa `asksBadge` quando a fase é de espera.
+
+Os testes unitários de `waitStepOf` cobrem: uma OS aberta na fase de espera, duas OS na fase, fase sem `waits` e OS já
+executada.
 
 **Contagem de consultas.** Os testes do chamado nº 6 continuam passando. A fase usada neles não é de espera, e o
 `waits` é lido na mesma consulta do `asks_badge`.
@@ -126,6 +136,10 @@ fase de check só durante o teste. Ele confere:
 - **Cards que já estão numa fase quando ela vira espera.** Seguem o fluxo de hoje até sair dela. Na Check Q/Q Corte
   não havia card em 10/12.
 - **Consumo de material na Check Q/Q Corte.** É o chamado nº 11, que vai usar o fim da espera.
+
+## Limite conhecido (chamado nº 11)
+
+"Encerrar OP" com a espera em andamento deixa a OS de espera em execução, como já acontece com as OS comuns.
 
 ## Aceite
 

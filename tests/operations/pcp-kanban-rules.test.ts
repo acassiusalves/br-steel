@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -235,5 +235,19 @@ describe('coluna de espera (chamado nº 10)', () => {
     const naEspera = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera(), step('s2', 'F-dobra', 1)]);
     expect(finishError(naEspera, 's1', admin, teams, 0)).toMatch(/espera termina/);
     expect(pauseError(naEspera, 's1', true, admin, teams)).toMatch(/espera termina/);
+  });
+  it('waitStepOf devolve a única OS aberta da fase de espera', () => {
+    const o = order({ status: 'a_produzir', phaseId: null }, [step('s1', 'F-check-corte', 0), step('s2', 'F-dobra', 1)]);
+    expect(waitStepOf(o, 'F-check-corte', true)?.id).toBe('s1');
+  });
+  it('waitStepOf não vale com duas OS da OP na fase: ela se comporta como as outras', () => {
+    const o = order({ status: 'a_produzir', phaseId: null }, [step('s1', 'F-check-corte', 0), step('s2', 'F-check-corte', 1)]);
+    expect(waitStepOf(o, 'F-check-corte', true)).toBeUndefined();
+  });
+  it('waitStepOf não vale em fase sem waits nem com a OS já executada', () => {
+    const aberta = order({ status: 'a_produzir', phaseId: null }, [step('s1', 'F-check-corte', 0)]);
+    expect(waitStepOf(aberta, 'F-check-corte', false)).toBeUndefined();
+    const feita = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [step('s1', 'F-check-corte', 0, 'executada', 'lider')]);
+    expect(waitStepOf(feita, 'F-check-corte', true)).toBeUndefined();
   });
 });

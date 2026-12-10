@@ -1051,6 +1051,8 @@ test('coluna de espera: a OS começa ao entrar e termina ao sair, sem funcionár
       values ('semanal', 'SKU-ESPERA-10', 1, 'a_produzir', 'teste') returning id`)).rows[0].id as string;
     const stepIds = (await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position)
       values ($1, $2, 0), ($1, $3, 1) returning id`, [orderId, check.id, dobrar.id])).rows.map(r => r.id as string);
+    // Como nas OPs reais, a OS da Dobra tem a OS da espera como anterior.
+    await pool.query('update brsteel_pcp.production_order_steps set predecessor_step_id = $2 where id = $1', [stepIds[1], stepIds[0]]);
     const card = async () => (await kanban.board(asAdmin)).data.cards.find(c => c.id === orderId)!;
 
     // Entrou na espera: a OS começa sozinha, sem funcionário, e o quadro não oferece iniciar, finalizar nem pausar.
@@ -1069,6 +1071,46 @@ test('coluna de espera: a OS começa ao entrar e termina ao sair, sem funcionár
     const events = (await pool.query(`select kind, payload from brsteel_pcp.production_order_events
       where order_id = $1 and step_id = $2 order by created_at, kind`, [orderId, stepIds[0]])).rows;
     assert.deepEqual(events, [{ kind: 'start', payload: { automatic: true, waiting: true } }, { kind: 'finish', payload: { automatic: true, waiting: true } }]);
+  } finally {
+    await pool.query('update brsteel_pcp.production_phases set waits = false where id = $1', [check.phaseId]);
+  }
+});
+
+test('coluna de espera: clique repetido, Concluído e tempo de espera (chamado nº 10)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const snapshot = (await repo.read()).data;
+  const check = snapshot.operations.find(o => o.name === 'Check Q/Q Corte')!;
+  await pool.query('update brsteel_pcp.production_phases set waits = true where id = $1', [check.phaseId]);
+  try {
+    const orderId = (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, created_by)
+      values ('semanal', 'SKU-ESPERA-10B', 1, 'a_produzir', 'teste') returning id`)).rows[0].id as string;
+    const stepId = (await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position)
+      values ($1, $2, 0) returning id`, [orderId, check.id])).rows[0].id as string;
+    const card = async () => (await kanban.board(asAdmin)).data.cards.find(c => c.id === orderId)!;
+    const eventsOf = async (kind: string) => Number((await pool.query(
+      'select count(*) from brsteel_pcp.production_order_events where order_id = $1 and step_id = $2 and kind = $3', [orderId, stepId, kind])).rows[0].count);
+
+    await kanban.move(orderId, check.phaseId, asAdmin);
+    // Movimento repetido para a mesma coluna: não falha e não grava um segundo início.
+    await kanban.move(orderId, check.phaseId, asAdmin);
+    assert.equal(await eventsOf('start'), 1);
+    // Enquanto espera, o tempo é de espera.
+    const waiting = (await card()).steps[0];
+    assert.equal(typeof waiting.waitMinutes, 'number');
+    assert.equal(waiting.runMinutes, null);
+    // A coluna de espera não pede crachá no quadro.
+    const column = (await kanban.board(asAdmin)).data.columns.find(c => c.key === check.phaseId)!;
+    assert.equal(column.asksBadge, false);
+
+    // Única OS restante é a de espera: Concluído termina a espera.
+    await kanban.move(orderId, 'concluido', asAdmin);
+    const row = (await pool.query('select status, finished_at from brsteel_pcp.production_order_steps where id = $1', [stepId])).rows[0];
+    assert.equal(row.status, 'executada');
+    assert.ok(row.finished_at);
+    const finish = (await pool.query(`select payload from brsteel_pcp.production_order_events where order_id = $1 and step_id = $2 and kind = 'finish'`, [orderId, stepId])).rows;
+    assert.deepEqual(finish, [{ payload: { automatic: true, waiting: true } }]);
   } finally {
     await pool.query('update brsteel_pcp.production_phases set waits = false where id = $1', [check.phaseId]);
   }

@@ -51,6 +51,13 @@ export function currentStep(order: KanbanOrder): KanbanStep | null {
   return inPhase.find(s => s.status !== 'executada') ?? inPhase.at(-1) ?? null;
 }
 
+/** OS de espera da fase (chamado nº 10): só vale com uma única OS da OP na fase; com mais de uma, a fase se comporta como as outras. */
+export function waitStepOf(order: KanbanOrder, phaseId: string, phaseWaits: boolean): KanbanStep | undefined {
+  if (!phaseWaits) return undefined;
+  const inPhase = order.steps.filter(s => s.phaseId === phaseId);
+  return inPhase.length === 1 && inPhase[0].status === 'aberto' ? inPhase[0] : undefined;
+}
+
 /** Próxima OS ainda não executada, na ordem do roteiro. */
 export function nextPendingStep(order: KanbanOrder): KanbanStep | null {
   return byPosition(order.steps).find(s => s.status !== 'executada') ?? null;
