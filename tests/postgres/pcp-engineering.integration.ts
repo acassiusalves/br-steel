@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { NATIVE_RUN_ID } from '@/server/migration/operational-snapshot';
 import { createPostgresEngineeringRepository } from '@/server/persistence/postgres-pcp-engineering';
 import { createEngineeringOperations } from '@/server/operations/engineering';
@@ -14,6 +14,40 @@ const pool = new Pool({ connectionString: url, max: 2 });
 // O repositório roda com o papel de gravação, como em produção.
 const writerPool = new Pool({ connectionString: url, max: 4, options: '-c role=brsteel_ops_writer' });
 const repo = createPostgresEngineeringRepository(writerPool);
+
+/** Conta as consultas que o repositório manda ao banco: cada uma é uma viagem de ida e volta (chamado nº 6). */
+function countingPool() {
+  let count = 0;
+  const pool = {
+    connect: async () => {
+      const client = await writerPool.connect();
+      return {
+        query: (...args: unknown[]) => { count++; return (client.query as (...a: unknown[]) => Promise<unknown>).apply(client, args); },
+        release: (error?: boolean | Error) => client.release(error),
+      } as unknown as PoolClient;
+    },
+  } as unknown as Pool;
+  return { pool, count: () => count };
+}
+
+/** Família sintética de corte: OP-mãe em "A produzir" e partes em produção no Corte, com a OS "Cortar" em execução (chamado nº 9). */
+async function corteFamily(parts: number) {
+  const cortar = (await pool.query('select id, phase_id from brsteel_pcp.production_operations order by code limit 1')).rows[0];
+  const worker = (await pool.query('select id from brsteel_pcp.workers order by name limit 1')).rows[0].id as string;
+  const insert = async (status: string, phaseId: string | null, parentId: string | null) =>
+    (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, phase_id, parent_order_id, created_by)
+      values ('corte', 'SKU-CORTE-9', 1, $1, $2, $3, 'teste') returning id`, [status, phaseId, parentId])).rows[0].id as string;
+  const motherId = await insert('a_produzir', null, null);
+  await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status) values ($1, $2, 0, 'aberto')`, [motherId, cortar.id]);
+  const children: { id: string; stepId: string }[] = [];
+  for (let i = 0; i < parts; i++) {
+    const id = await insert('produzindo', cortar.phase_id, motherId);
+    const stepId = (await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status, worker_id, started_at)
+      values ($1, $2, 0, 'em_execucao', $3, now()) returning id`, [id, cortar.id, worker])).rows[0].id as string;
+    children.push({ id, stepId });
+  }
+  return { motherId, children };
+}
 const actor: WriteActor = { userId: 'admin', source: 'web', clientId: null, idempotencyKey: null };
 const ctx = (role: 'Administrador' | 'Operador'): AccessContext => ({
   actor: { userId: role, role, source: 'web' }, active: true, capabilities: ['producao:read', 'producao:write'],
@@ -270,11 +304,29 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   const outsider = { ...asLider, userId: 'ninguem' };
   const card = async () => (await kanban.board(asLider)).data.cards.find(c => c.id === orderId)!;
 
+  // Chamado nº 6: o banco fica longe da função, então ler o quadro e mover um card cabem em poucas consultas.
+  const counted = countingPool();
+  const countedKanban = createPostgresKanbanRepository(counted.pool);
+  const firstRead = await countedKanban.board(asLider);
+  assert.ok(counted.count() <= 8, `ler o quadro fez ${counted.count()} consultas`);
+  assert.ok(Date.parse(firstRead.asOf) > 0);
   let c = await card();
   assert.equal(c.column, 'a_produzir');
   assert.equal(c.allowed.moveTo, check.phaseId);
   await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
+  const beforeMove = counted.count();
+  await countedKanban.move(orderId, check.phaseId, asLider);
+  assert.ok(counted.count() - beforeMove <= 9, `mover fez ${counted.count() - beforeMove} consultas`);
+  assert.ok(Date.parse((await kanban.board(asLider)).asOf) >= Date.parse(firstRead.asOf));
+  // Chamado nº 6: o segundo clique no mesmo card não é erro e não grava nada (a lista de eventos no fim confere).
   await kanban.move(orderId, check.phaseId, asLider);
+  await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
+  // Chamado nº 6 (revisão final): quem acabou de passar o card repete o clique mesmo se o roteiro apontar outro líder.
+  const teamK = (await pool.query(`select id, leader_id from brsteel_pcp.work_teams where name = 'Equipe K'`)).rows[0];
+  await pool.query('update brsteel_pcp.work_teams set leader_id = null where id = $1', [teamK.id]);
+  await kanban.move(orderId, check.phaseId, asLider);
+  await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
+  await pool.query('update brsteel_pcp.work_teams set leader_id = $2 where id = $1', [teamK.id, teamK.leader_id]);
   c = await card();
   assert.equal(c.column, check.phaseId);
   const checkStep = c.allowed.start!.stepId;
@@ -285,6 +337,8 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   await assert.rejects(kanban.finish(orderId, checkStep, { lossQuantity: 1, lossReasonId: null, notes: null }, asLider), /motivo/);
   await kanban.finish(orderId, checkStep, { lossQuantity: 1, lossReasonId: reason, notes: 'Uma peça veio amassada do corte' }, asLider);
   c = await card();
+  // Chamado nº 8: ainda há OS no roteiro, então a OP continua na fase.
+  assert.equal(c.column, check.phaseId);
   assert.equal(c.currentQuantity, 9);
   assert.deepEqual(c.losses.map(l => l.reason), ['Peça amassada']);
 
@@ -296,6 +350,9 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   c = await card();
   assert.equal(c.column, check.phaseId);
   await kanban.move(orderId, dobrar.phaseId, asLider, ' k-02 ');
+  await kanban.move(orderId, dobrar.phaseId, asLider, 'K-02');
+  await assert.rejects(kanban.move(orderId, dobrar.phaseId, asLider, 'K-01'), /outra pessoa/);
+  await assert.rejects(kanban.move(orderId, dobrar.phaseId, outsider, 'K-99'), /líder/);
   c = await card();
   const dobraStep = c.steps[1].id;
   assert.deepEqual([c.column, c.steps[1].status, c.steps[1].workerName], [dobrar.phaseId, 'em_execucao', 'Dobrador K']);
@@ -313,9 +370,16 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   await kanban.pause(orderId, dobraStep, asLider);
   await kanban.finish(orderId, dobraStep, { lossQuantity: 0, lossReasonId: null, notes: null }, asLider);
   assert.equal(Number((await pool.query('select count(*) from brsteel_pcp.production_order_step_pauses where step_id = $1 and resumed_at is null', [dobraStep])).rows[0].count), 0);
+  // Chamado nº 8: era a última OS do roteiro, então a OP já foi para Concluído, sem o líder passar o card.
   c = await card();
-  assert.equal(c.allowed.moveTo, 'concluido');
-  await kanban.move(orderId, 'concluido', asLider);
+  assert.equal(c.column, 'concluido');
+  assert.equal(c.allowed.moveTo, null);
+  const autoMove = (await pool.query(`select from_column, to_column, worker_id, user_id, payload from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move' and to_column = 'concluido' order by created_at desc limit 1`, [orderId])).rows[0];
+  assert.deepEqual(autoMove, { from_column: dobrar.phaseId, to_column: 'concluido', worker_id: dobrador, user_id: 'u-lider', payload: { automatic: true } });
+  assert.equal(Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.moveOrder' and target_id = $1`, [orderId])).rows[0].count) >= 1, true);
+  // Chamado nº 6: "Passar para Concluído" em dois cliques ao mesmo tempo, numa tela desatualizada, não dá erro nem grava nada.
+  await Promise.all([kanban.move(orderId, 'concluido', asLider), kanban.move(orderId, 'concluido', asLider)]);
   c = await card();
   assert.equal(c.column, 'concluido');
   assert.deepEqual(c.steps.map(s => [s.status, s.workerName]), [['executada', 'Líder K'], ['executada', 'Dobrador K']]);
@@ -339,7 +403,7 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   assert.deepEqual(c.steps.map(s => [s.waitMinutes, s.runMinutes, s.pausedMinutes]), [[null, 259, 0], [37, 55, 20]]);
   assert.deepEqual(c.totals, { runMinutes: 314, waitMinutes: 57 });
 
-  // Excluir: só o administrador, só em "A produzir"; a OP vira "encerrado" e sai do quadro.
+  // Encerrar: só o administrador, só OP no quadro; a OP vira "encerrado" e sai do quadro (chamado nº 9).
   const extra = (await createPostgresProductionOrderRepository(writerPool).createBatch({ kind: 'semanal', factor: 1.5, from: '2026-08-01', to: '2026-11-12',
     items: [{ sku: 'SKU-K', sheetId, quantity: 4, description: 'Produto K' }] }, actor)).data;
   const extraId = (await pool.query('select id from brsteel_pcp.production_orders where batch_id = $1', [extra.batchId])).rows[0].id as string;
@@ -347,12 +411,13 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   assert.equal((await card()).allowed.close, false);
   assert.equal((await kanban.board(asLider)).data.cards.find(x => x.id === extraId)!.allowed.close, false);
   assert.equal((await kanban.board(asAdmin)).data.cards.find(x => x.id === extraId)!.allowed.close, true);
-  await assert.rejects(kanban.close(extraId, asLider), /administrador/);
-  await assert.rejects(kanban.close(orderId, asAdmin), /A produzir/);
-  await kanban.close(extraId, asAdmin);
+  await assert.rejects(kanban.close(extraId, asLider, 'OP duplicada'), /administrador/);
+  await assert.rejects(kanban.close(orderId, asAdmin, 'OP duplicada'), /no quadro/);
+  await kanban.close(extraId, asAdmin, 'OP duplicada');
   assert.equal((await pool.query('select status from brsteel_pcp.production_orders where id = $1', [extraId])).rows[0].status, 'encerrado');
   assert.equal((await kanban.board(asAdmin)).data.cards.some(x => x.id === extraId), false);
-  assert.deepEqual((await pool.query('select kind from brsteel_pcp.production_order_events where order_id = $1', [extraId])).rows.map(r => r.kind), ['close']);
+  assert.deepEqual((await pool.query('select kind, payload from brsteel_pcp.production_order_events where order_id = $1', [extraId])).rows,
+    [{ kind: 'close', payload: { reason: 'OP duplicada' } }]);
   // A planilha do iApp do lote não leva a OP excluída.
   assert.equal((await createPostgresProductionOrderRepository(writerPool).exportIapp(extra.batchId, actor)).data.rows.length, 0);
 });
@@ -826,4 +891,135 @@ test('a demanda fiscal da fila corta por item, relê NF-e pendente e registra co
   assert.ok(empty.coveredFrom && empty.coveredFrom <= day);
   assert.ok(empty.coveredTo && empty.coveredTo >= day);
   assert.ok(empty.listedAt);
+});
+
+test('correção do chamado nº 8: conclui só as OPs com todas as OS executadas, uma vez', async () => {
+  const { checkSql, concludeSql } = await import('../../scripts/pcp-concluir-ops-finalizadas');
+  const operation = (await pool.query('select id, phase_id from brsteel_pcp.production_operations order by code limit 1')).rows[0];
+  const order = async (sku: string, status: string, stepStatus: string) => {
+    const id = (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, phase_id, created_by)
+      values ('corte', $1, 1, $2, $3, 'teste') returning id`, [sku, status, status === 'produzindo' ? operation.phase_id : null])).rows[0].id as string;
+    await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status, imported) values ($1, $2, 0, $3, true)`,
+      [id, operation.id, stepStatus]);
+    return id;
+  };
+  const parada = await order('SKU-FIX-1', 'produzindo', 'executada');
+  const aberta = await order('SKU-FIX-2', 'produzindo', 'em_execucao');
+  const concluida = await order('SKU-FIX-3', 'concluido', 'executada');
+  const pending = async () => ((await pool.query(checkSql())).rows as { ops: number }[]).reduce((n, r) => n + Number(r.ops), 0);
+  const audits = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders' and target_id = 'correcao-chamado-8'`)).rows[0].count);
+  const status = async (id: string) => (await pool.query('select status, phase_id from brsteel_pcp.production_orders where id = $1', [id])).rows[0];
+
+  assert.ok(await pending() >= 1);
+  const auditsBefore = await audits();
+  await pool.query(concludeSql());
+  assert.deepEqual(await status(parada), { status: 'concluido', phase_id: null });
+  assert.equal((await status(aberta)).status, 'produzindo');
+  assert.equal((await status(concluida)).status, 'concluido');
+  const moves = (await pool.query(`select order_id, from_column, to_column, user_id, payload from brsteel_pcp.production_order_events
+    where order_id = any($1) and kind = 'move'`, [[parada, aberta, concluida]])).rows;
+  assert.deepEqual(moves, [{ order_id: parada, from_column: operation.phase_id, to_column: 'concluido', user_id: 'script',
+    payload: { automatic: true, reason: 'correcao-chamado-8' } }]);
+  assert.equal(await pending(), 0);
+  assert.equal(await audits(), auditsBefore + 1);
+
+  // Segunda execução: nada mais a concluir, nenhum evento novo.
+  await pool.query(concludeSql());
+  assert.equal(Number((await pool.query('select count(*) from brsteel_pcp.production_order_events where order_id = $1', [parada])).rows[0].count), 1);
+  assert.equal(await audits(), auditsBefore + 1);
+});
+
+test('OP-mãe de corte conclui quando a última parte sai do quadro (chamado nº 9)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const noLoss = { lossQuantity: 0, lossReasonId: null, notes: null };
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+  const { motherId, children: [first, second] } = await corteFamily(2);
+
+  await kanban.finish(first.id, first.stepId, noLoss, asAdmin);
+  assert.equal(await status(first.id), 'concluido');
+  assert.equal(await status(motherId), 'a_produzir');
+  const board = (await kanban.board(asAdmin)).data;
+  const mother = board.cards.find(c => c.id === motherId)!;
+  assert.deepEqual(mother.parts, { total: 2, open: 1, concluded: 1 });
+  assert.equal(mother.allowed.moveTo, null);
+  assert.equal(board.cards.find(c => c.id === first.id)!.parts, null);
+
+  await kanban.finish(second.id, second.stepId, noLoss, asAdmin);
+  assert.equal(await status(motherId), 'concluido');
+  const moves = (await pool.query(`select from_column, to_column, user_id, payload from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move'`, [motherId])).rows;
+  assert.deepEqual(moves, [{ from_column: 'a_produzir', to_column: 'concluido', user_id: 'admin', payload: { automatic: true, reason: 'partes-concluidas' } }]);
+});
+
+test('encerrar OP com motivo, em qualquer coluna; partes abertas saem junto (chamado nº 9)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const noLoss = { lossQuantity: 0, lossReasonId: null, notes: null };
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+
+  // Mãe com uma parte concluída e uma aberta: encerrar a mãe leva a parte aberta junto e não mexe na concluída.
+  const a = await corteFamily(2);
+  await kanban.finish(a.children[0].id, a.children[0].stepId, noLoss, asAdmin);
+  await kanban.close(a.motherId, asAdmin, 'Pulmão cancelado');
+  assert.deepEqual([await status(a.motherId), await status(a.children[0].id), await status(a.children[1].id)], ['encerrado', 'concluido', 'encerrado']);
+  const closes = (await pool.query(`select order_id, payload from brsteel_pcp.production_order_events
+    where kind = 'close' and order_id = any($1)`, [[a.motherId, a.children[0].id, a.children[1].id]])).rows;
+  assert.deepEqual(new Map(closes.map(r => [r.order_id, r.payload])), new Map([
+    [a.motherId, { reason: 'Pulmão cancelado' }],
+    [a.children[1].id, { reason: 'Pulmão cancelado', parentOrderId: a.motherId }],
+  ]));
+
+  // Encerrar a última parte aberta, com outra já concluída, conclui a mãe. A OS em execução da parte encerrada fica como está.
+  const b = await corteFamily(2);
+  await kanban.finish(b.children[0].id, b.children[0].stepId, noLoss, asAdmin);
+  await kanban.close(b.children[1].id, asAdmin, 'Peça com defeito na chapa');
+  assert.equal(await status(b.children[1].id), 'encerrado');
+  assert.equal(await status(b.motherId), 'concluido');
+  assert.equal((await pool.query('select status from brsteel_pcp.production_order_steps where id = $1', [b.children[1].stepId])).rows[0].status, 'em_execucao');
+
+  // Tela desatualizada: OP encerrada não volta ao quadro por iniciar, finalizar ou pausar.
+  const c = await corteFamily(1);
+  await kanban.close(c.children[0].id, asAdmin, 'Chapa errada');
+  await assert.rejects(kanban.finish(c.children[0].id, c.children[0].stepId, noLoss, asAdmin), /não está mais no quadro/);
+  await assert.rejects(kanban.pause(c.children[0].id, c.children[0].stepId, asAdmin), /não está mais no quadro/);
+  assert.equal(await status(c.children[0].id), 'encerrado');
+});
+
+test('correção do chamado nº 9: conclui a OP-mãe de corte sem parte aberta, uma vez', async () => {
+  const { checkSql, concludeSql } = await import('../../scripts/pcp-concluir-ops-finalizadas');
+  const pronta = await corteFamily(2);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = any($1)`, [pronta.children.map(c => c.id)]);
+  const aberta = await corteFamily(2);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = $1`, [aberta.children[0].id]);
+  // Mãe só com partes encerradas (nenhuma concluída) não conclui.
+  const encerradas = await corteFamily(2);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'encerrado' where id = any($1)`, [encerradas.children.map(c => c.id)]);
+  // OP semanal com partes todas concluídas segue o roteiro dela: não é mãe de corte.
+  const semanal = await corteFamily(1);
+  await pool.query(`update brsteel_pcp.production_orders set kind = 'semanal' where id = $1`, [semanal.motherId]);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = $1`, [semanal.children[0].id]);
+  const pending9 = async () => ((await pool.query(checkSql())).rows as { motivo: string; ops: number }[])
+    .filter(r => r.motivo === 'correcao-chamado-9').reduce((n, r) => n + Number(r.ops), 0);
+  const audits9 = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders' and target_id = 'correcao-chamado-9'`)).rows[0].count);
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+
+  assert.ok(await pending9() >= 1);
+  const auditsBefore = await audits9();
+  await pool.query(concludeSql());
+  assert.equal(await status(pronta.motherId), 'concluido');
+  assert.equal(await status(aberta.motherId), 'a_produzir');
+  assert.equal(await status(encerradas.motherId), 'a_produzir');
+  assert.equal(await status(semanal.motherId), 'a_produzir');
+  const moves = (await pool.query(`select from_column, user_id, payload from brsteel_pcp.production_order_events where order_id = $1 and kind = 'move'`, [pronta.motherId])).rows;
+  assert.deepEqual(moves, [{ from_column: 'a_produzir', user_id: 'script', payload: { automatic: true, reason: 'correcao-chamado-9' } }]);
+  assert.equal(await pending9(), 0);
+  assert.equal(await audits9(), auditsBefore + 1);
+
+  // Segunda execução: nada mais a concluir, nenhum evento e nenhuma auditoria nova.
+  await pool.query(concludeSql());
+  assert.equal(Number((await pool.query(`select count(*) from brsteel_pcp.production_order_events where order_id = $1 and kind = 'move'`, [pronta.motherId])).rows[0].count), 1);
+  assert.equal(await audits9(), auditsBefore + 1);
 });

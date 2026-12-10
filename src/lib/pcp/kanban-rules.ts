@@ -1,7 +1,9 @@
 /**
  * Regras do Kanban de OPs, sem acesso a banco. Seguem o que foi mostrado no iApp na reunião de
  * 10/11/2026: o card só avança quando a OS da fase terminou; só o líder da fase passa o card adiante
- * (é a conferência de quantidade e qualidade); só quem iniciou a OS a finaliza.
+ * (é a conferência de quantidade e qualidade); só quem iniciou a OS a finaliza. Exceções: ao finalizar a
+ * última OS do roteiro, a OP vai sozinha para Concluído (chamado nº 8); a OP-mãe de corte não anda pelo
+ * quadro e conclui quando as partes terminam (chamado nº 9).
  */
 
 export type StepStatus = 'aberto' | 'em_execucao' | 'executada';
@@ -14,7 +16,12 @@ export type KanbanStep = {
 export type KanbanOrder = {
   status: 'a_produzir' | 'produzindo' | 'concluido' | 'suspenso' | 'encerrado';
   phaseId: string | null; quantity: number; lossTotal: number; steps: KanbanStep[];
+  /** Tipo da OP e contagem das partes para o corte (chamado nº 9). Em OP sem partes, `total` é 0. */
+  kind?: 'semanal' | 'corte';
+  parts?: PartsCount;
 };
+/** Partes de uma OP. Abertas são as que ainda estão em "A produzir", em produção ou suspensas. */
+export type PartsCount = { total: number; open: number; concluded: number };
 export type KanbanTeam = { leaderId: string | null; memberIds: string[]; operationIds: string[] };
 /** O usuário logado: administrador age como gestão; os demais agem pelo funcionário vinculado. */
 export type KanbanActor = { isAdmin: boolean; workerId: string | null };
@@ -23,6 +30,10 @@ export const DONE = 'concluido';
 export const TODO = 'a_produzir';
 
 const byPosition = (steps: readonly KanbanStep[]) => [...steps].sort((a, b) => a.position - b.position);
+
+/** OP que ainda está no quadro: "A produzir" ou em produção. Encerrada, concluída ou suspensa não aceita ação de OS (chamado nº 9). */
+const onBoard = (order: KanbanOrder) => order.status === 'a_produzir' || order.status === 'produzindo';
+const OFF_BOARD = 'Esta OP não está mais no quadro.';
 
 /** Coluna onde o card está: "a_produzir", o id da fase ou "concluido". */
 export function columnOf(order: KanbanOrder): string {
@@ -64,7 +75,18 @@ const leadsOperation = (actor: KanbanActor, teams: readonly KanbanTeam[], operat
 const leadsWorker = (actor: KanbanActor, teams: readonly KanbanTeam[], operationId: string, workerId: string) =>
   actor.workerId !== null && teams.some(t => t.leaderId === actor.workerId && t.operationIds.includes(operationId) && t.memberIds.includes(workerId));
 
+/** OP-mãe de corte: o pulmão de peças cortadas. Só as partes passam pelo Corte; a mãe não anda pelo quadro (chamado nº 9). */
+export function isCorteMother(order: KanbanOrder): boolean {
+  return order.kind === 'corte' && (order.parts?.total ?? 0) > 0;
+}
+
+/** A OP-mãe de corte conclui quando não sobra parte aberta e ao menos uma parte foi concluída (chamado nº 9). */
+export function corteMotherCompletes(parts: PartsCount): boolean {
+  return parts.total > 0 && parts.open === 0 && parts.concluded > 0;
+}
+
 export function moveError(order: KanbanOrder, target: string, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
+  if (isCorteMother(order)) return 'A OP-mãe de corte vai sozinha para Concluído quando as partes terminam.';
   const next = nextColumn(order);
   if (next === null) {
     const current = currentStep(order);
@@ -81,11 +103,43 @@ export function moveError(order: KanbanOrder, target: string, actor: KanbanActor
 }
 
 /**
+ * Pedido para pôr o card na coluna em que ele já está: clique repetido ou tela desatualizada (chamado nº 6).
+ * 'repeat': é o mesmo movimento e não há o que gravar. 'taken': o card entrou na coluna com outra pessoa.
+ * 'idle': o card está na coluna sem OS iniciada.
+ */
+export function repeatedMove(order: KanbanOrder, target: string, executorId: string | null): 'repeat' | 'taken' | 'idle' | null {
+  if (columnOf(order) !== target) return null;
+  if (executorId === null) return 'repeat';
+  const started = byPosition(order.steps).find(s => s.phaseId === target && s.status !== 'aberto');
+  if (!started) return 'idle';
+  return started.workerId === executorId ? 'repeat' : 'taken';
+}
+
+/** Quem passa o card para `target`: o líder da fase de onde ele sai; saindo de "A produzir", o líder da fase de destino. */
+function moveReference(order: KanbanOrder, target: string): KanbanStep | null {
+  const steps = byPosition(order.steps);
+  if (target === DONE) return steps.at(-1) ?? null;
+  const first = steps.findIndex(s => s.phaseId === target);
+  return first < 0 ? null : steps[Math.max(0, first - 1)];
+}
+
+/**
+ * Mesmo no movimento repetido, só quem poderia ter feito o movimento recebe a resposta: o administrador ou o líder da
+ * fase de origem. A checagem vem antes de olhar o crachá, para ninguém sondar crachás por aqui.
+ */
+export function repeatedMoveError(order: KanbanOrder, target: string, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
+  if (actor.isAdmin) return null;
+  const reference = moveReference(order, target);
+  return reference && leadsOperation(actor, teams, reference.operationId) ? null : 'Só o líder da equipe desta fase pode passar o card adiante.';
+}
+
+/**
  * Quem pode iniciar a OS. Com `byBadge`, o funcionário se identificou com o crachá no terminal do líder:
  * o crachá vale como a presença dele, então não importa de qual equipe é quem opera a tela.
  */
 export function startError(order: KanbanOrder, stepId: string, workerId: string, workerOperationIds: readonly string[],
   workerActive: boolean, actor: KanbanActor, teams: readonly KanbanTeam[], byBadge = false): string | null {
+  if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
   if (order.phaseId !== step.phaseId) return 'Mova o card para a fase desta OS antes de iniciá-la.';
@@ -100,12 +154,23 @@ export function startError(order: KanbanOrder, stepId: string, workerId: string,
 
 export function finishError(order: KanbanOrder, stepId: string, actor: KanbanActor, teams: readonly KanbanTeam[],
   lossQuantity: number): string | null {
+  if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
   if (step.status !== 'em_execucao') return 'Esta OS não está em execução.';
   if (lossQuantity < 0) return 'Perda inválida.';
   if (lossQuantity > currentQuantity(order)) return 'A perda não pode passar da quantidade atual da OP.';
   return holdsStep(actor, teams, step) ? null : 'Só quem iniciou a OS, ou o líder dele, pode finalizá-la.';
+}
+
+/**
+ * Finalizar `stepId` executa a última OS que faltava no roteiro: a OP vai para Concluído na mesma gravação, sem o
+ * líder passar o card (chamado nº 8). Quem pode finalizar continua decidido por `finishError`.
+ * Só vale para OP que ainda está no quadro (`a_produzir` ou `produzindo`).
+ */
+export function finishCompletesOrder(order: KanbanOrder, stepId: string): boolean {
+  if (!onBoard(order)) return false;
+  return order.steps.some(s => s.id === stepId) && order.steps.every(s => s.id === stepId || s.status === 'executada');
 }
 
 /** A OS fica com quem a iniciou: age nela ele mesmo, o líder dele na operação ou o administrador. */
@@ -119,6 +184,7 @@ function holdsStep(actor: KanbanActor, teams: readonly KanbanTeam[], step: Kanba
 
 /** Pausar (`pause = true`) ou retomar a OS em execução: as mesmas pessoas que podem finalizá-la. */
 export function pauseError(order: KanbanOrder, stepId: string, pause: boolean, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
+  if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
   if (step.status !== 'em_execucao') return 'Esta OS não está em execução.';
@@ -127,11 +193,10 @@ export function pauseError(order: KanbanOrder, stepId: string, pause: boolean, a
   return holdsStep(actor, teams, step) ? null : `Só quem iniciou a OS, ou o líder dele, pode ${pause ? 'pausá-la' : 'retomá-la'}.`;
 }
 
-/** Excluir (encerrar) a OP: só o administrador, só em "A produzir" e antes de qualquer OS começar. */
+/** Encerrar a OP: só o administrador, em qualquer coluna do quadro, mesmo com OS iniciada (chamado nº 9). */
 export function closeError(order: KanbanOrder, actor: KanbanActor): string | null {
-  if (!actor.isAdmin) return 'Só o administrador exclui OP.';
-  if (order.status !== 'a_produzir' || order.phaseId) return 'Só dá para excluir OP que está em "A produzir".';
-  if (order.steps.some(s => s.status !== 'aberto')) return 'Esta OP já tem OS iniciada e não pode ser excluída.';
+  if (!actor.isAdmin) return 'Só o administrador encerra OP.';
+  if (!onBoard(order)) return 'Só dá para encerrar OP que está no quadro.';
   return null;
 }
 

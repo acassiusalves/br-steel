@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -99,12 +99,44 @@ describe('pausa da OS', () => {
   });
 });
 
-describe('excluir OP', () => {
-  it('só o administrador, só em "A produzir" e antes de qualquer OS começar', () => {
+describe('encerrar OP (chamado nº 9)', () => {
+  it('só o administrador, em qualquer coluna do quadro, mesmo com OS iniciada', () => {
     expect(closeError(order(), admin)).toBeNull();
+    expect(closeError(order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]), admin)).toBeNull();
     expect(closeError(order(), lider)).toMatch(/administrador/);
-    expect(closeError(order({ status: 'produzindo', phaseId: 'F-check-corte' }), admin)).toMatch(/A produzir/);
-    expect(closeError(order({}, [step('s1', 'F-check-corte', 0, 'em_execucao', 'lider'), step('s2', 'F-dobra', 1)]), admin)).toMatch(/iniciada/);
+    expect(closeError(order({ status: 'concluido', phaseId: null }), admin)).toMatch(/no quadro/);
+    expect(closeError(order({ status: 'encerrado' }), admin)).toMatch(/no quadro/);
+  });
+
+  it('OS de OP que saiu do quadro não inicia, não finaliza e não pausa', () => {
+    const steps = [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)];
+    for (const status of ['encerrado', 'concluido', 'suspenso'] as const) {
+      const fora = order({ status, phaseId: 'F-dobra' }, steps);
+      expect(startError(fora, 's3', 'lider', ['op-s3'], true, admin, teams)).toMatch(/não está mais no quadro/);
+      expect(finishError(fora, 's2', admin, teams, 0)).toMatch(/não está mais no quadro/);
+      expect(pauseError(fora, 's2', true, admin, teams)).toMatch(/não está mais no quadro/);
+    }
+  });
+});
+
+describe('OP-mãe de corte (chamado nº 9)', () => {
+  const mae = (parts: { total: number; open: number; concluded: number }) => order({ kind: 'corte', parts });
+  it('reconhece só a OP de corte que tem partes', () => {
+    expect(isCorteMother(mae({ total: 3, open: 1, concluded: 2 }))).toBe(true);
+    expect(isCorteMother(order({ kind: 'corte', parts: { total: 0, open: 0, concluded: 0 } }))).toBe(false);
+    expect(isCorteMother(order({ kind: 'semanal', parts: { total: 2, open: 2, concluded: 0 } }))).toBe(false);
+    expect(isCorteMother(order())).toBe(false);
+  });
+  it('conclui sem parte aberta e com ao menos uma parte concluída', () => {
+    expect(corteMotherCompletes({ total: 3, open: 0, concluded: 2 })).toBe(true);
+    expect(corteMotherCompletes({ total: 3, open: 1, concluded: 2 })).toBe(false);
+    expect(corteMotherCompletes({ total: 2, open: 0, concluded: 0 })).toBe(false);
+    expect(corteMotherCompletes({ total: 0, open: 0, concluded: 0 })).toBe(false);
+  });
+  it('ninguém passa a OP-mãe de corte para a próxima coluna', () => {
+    expect(moveError(mae({ total: 2, open: 1, concluded: 1 }), 'F-check-corte', admin, teams)).toMatch(/OP-mãe de corte/);
+    expect(moveError(mae({ total: 2, open: 1, concluded: 1 }), 'F-check-corte', lider, teams)).toMatch(/OP-mãe de corte/);
   });
 });
 
@@ -127,5 +159,62 @@ describe('urgência', () => {
       { number: 55, iappNumber: null, urgent: false }, { number: 60, iappNumber: null, urgent: true },
     ];
     expect([...cards].sort(queueOrder).map(c => c.iappNumber ?? String(c.number))).toEqual(['60', '0009658', '0009659', '0009660', '54', '55']);
+  });
+});
+
+describe('movimento repetido (chamado nº 6)', () => {
+  it('reconhece o card que já está na coluna pedida e quem executa a OS iniciada nela', () => {
+    expect(repeatedMove(order(), 'F-check-corte', null)).toBeNull();
+    expect(repeatedMove(order({ status: 'produzindo', phaseId: 'F-check-corte' }), 'F-check-corte', null)).toBe('repeat');
+    const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
+    expect(repeatedMove(naDobra, 'F-dobra', 'dobrador1')).toBe('repeat');
+    expect(repeatedMove(naDobra, 'F-dobra', 'dobrador2')).toBe('taken');
+    expect(repeatedMove({ ...naDobra, status: 'concluido', phaseId: null }, 'concluido', null)).toBe('repeat');
+  });
+  it('no movimento repetido para Concluído, responde o líder da última OS do roteiro', () => {
+    const concluida = order({ status: 'concluido', phaseId: null },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'executada', 'dobrador1'), step('s3', 'F-check-dobra', 2, 'executada', 'lider')]);
+    expect(repeatedMoveError(concluida, 'concluido', lider, teams)).toBeNull();
+    expect(repeatedMoveError(concluida, 'concluido', dobrador, teams)).toMatch(/líder/);
+  });
+  it('só o administrador ou o líder da fase de origem recebe a resposta do movimento repetido', () => {
+    const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
+    expect(repeatedMoveError(naDobra, 'F-dobra', lider, teams)).toBeNull();
+    expect(repeatedMoveError(naDobra, 'F-dobra', admin, teams)).toBeNull();
+    expect(repeatedMoveError(naDobra, 'F-dobra', dobrador, teams)).toMatch(/líder/);
+    const naCheck = order({ status: 'produzindo', phaseId: 'F-check-corte' });
+    expect(repeatedMoveError(naCheck, 'F-check-corte', lider, teams)).toBeNull();
+    expect(repeatedMoveError(naCheck, 'F-check-corte', dobrador, teams)).toMatch(/líder/);
+  });
+  it('card na coluna sem OS iniciada não é repetição', () => {
+    const parado = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1), step('s3', 'F-check-dobra', 2)]);
+    expect(repeatedMove(parado, 'F-dobra', 'dobrador1')).toBe('idle');
+  });
+});
+
+describe('conclusão automática (chamado nº 8)', () => {
+  it('a OP conclui quando a OS finalizada é a última que faltava no roteiro', () => {
+    const naUltima = order({ status: 'produzindo', phaseId: 'F-check-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'executada', 'dobrador1'), step('s3', 'F-check-dobra', 2, 'em_execucao', 'lider')]);
+    expect(finishCompletesOrder(naUltima, 's3')).toBe(true);
+    // Parte de OP: uma OS só, no Corte.
+    const parte = order({ status: 'produzindo', phaseId: 'F-corte' }, [step('c1', 'F-corte', 0, 'em_execucao', 'cortador')]);
+    expect(finishCompletesOrder(parte, 'c1')).toBe(true);
+  });
+
+  it('não conclui OP que já saiu do quadro (concluída pelo iApp ou suspensa)', () => {
+    const steps = [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'executada', 'dobrador1'), step('s3', 'F-check-dobra', 2, 'em_execucao', null)];
+    expect(finishCompletesOrder(order({ status: 'concluido', phaseId: null }, steps), 's3')).toBe(false);
+    expect(finishCompletesOrder(order({ status: 'suspenso', phaseId: 'F-check-dobra' }, steps), 's3')).toBe(false);
+  });
+
+  it('não conclui enquanto resta OS aberta ou em execução, mesmo em outra fase', () => {
+    const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
+    expect(finishCompletesOrder(naDobra, 's2')).toBe(false);
+    expect(finishCompletesOrder(naDobra, 'nao-existe')).toBe(false);
   });
 });

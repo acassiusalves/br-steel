@@ -15,7 +15,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import * as svc from '@/services/production-kanban-service';
 import { formatMinutes } from '@/lib/pcp/business-time';
-import type { Board, BoardCard } from '@/server/persistence/pcp-kanban-contract';
+import type { Board, BoardCard, BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
+import { finishToast, newerSnapshot } from './board-snapshot';
 
 const STEP_STYLE: Record<string, string> = {
   executada: 'bg-green-100 text-green-800 border-green-200 dark:bg-green-950 dark:text-green-200',
@@ -33,7 +34,7 @@ const opLabel = (card: { number: number; iappNumber: string | null }) => card.ia
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 
 function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
-  card: BoardCard; board: Board; busy: string | null; act: (key: string, run: () => Promise<void>, done: string) => void;
+  card: BoardCard; board: Board; busy: string | null; act: (key: string, run: () => Promise<BoardSnapshot>, done: string) => void;
   openFinish: (card: BoardCard) => void; openMove: (card: BoardCard) => void; openClose: (card: BoardCard) => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -58,6 +59,7 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
           {card.parentNumber !== null && <span>parte da OP {String(card.parentNumber).padStart(7, '0')}</span>}
         </div>
       )}
+      {card.parts && <div className="text-xs text-muted-foreground">Partes: {card.parts.concluded} de {card.parts.total} concluídas</div>}
       <div className="font-medium leading-snug" title={card.description ?? card.sku}>{card.description ?? card.sku}</div>
       <div className="font-mono text-xs text-muted-foreground">{card.sku}</div>
       <div className="text-xs">
@@ -118,7 +120,7 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
       )}
       {card.allowed.close && (
         <Button size="sm" variant="ghost" className="h-7 w-full text-xs text-destructive hover:text-destructive" disabled={busy !== null} onClick={() => openClose(card)}>
-          <Trash2 className="mr-1 h-3 w-3" />Excluir OP
+          <Trash2 className="mr-1 h-3 w-3" />Encerrar OP
         </Button>
       )}
 
@@ -186,7 +188,9 @@ export default function BoardClient() {
   // Quem entra pelo crachá opera o terminal compartilhado: troca de líder e saída por inatividade.
   const leaderTerminal = Boolean(user?.badge);
   const switchLeader = useLeaderSession(leaderTerminal);
-  const [board, setBoard] = React.useState<Board | null>(null);
+  const [snapshot, setSnapshot] = React.useState<BoardSnapshot | null>(null);
+  const board = snapshot?.board ?? null;
+  const apply = React.useCallback((next: BoardSnapshot) => setSnapshot(current => newerSnapshot(current, next)), []);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
@@ -195,12 +199,13 @@ export default function BoardClient() {
   const [moving, setMoving] = React.useState<BoardCard | null>(null);
   const [badge, setBadge] = React.useState('');
   const [closing, setClosing] = React.useState<BoardCard | null>(null);
+  const [closeReason, setCloseReason] = React.useState('');
 
-  React.useEffect(() => subscribeOperation(svc.getBoard, b => { setBoard(b); setError(null); }, e => setError(e.message)), []);
+  React.useEffect(() => subscribeOperation(svc.getBoard, s => { apply(s); setError(null); }, e => setError(e.message)), [apply]);
 
-  const act = (key: string, run: () => Promise<void>, done: string) => {
+  const act = (key: string, run: () => Promise<BoardSnapshot>, done: string | ((next: BoardSnapshot) => string)) => {
     setBusy(key);
-    run().then(() => toast({ title: done }))
+    run().then(next => { apply(next); toast({ title: typeof done === 'string' ? done : done(next) }); })
       .catch(e => toast({ variant: 'destructive', title: 'Não foi possível concluir', description: e instanceof Error ? e.message : undefined }))
       .finally(() => setBusy(null));
   };
@@ -209,20 +214,22 @@ export default function BoardClient() {
   const confirmMove = () => {
     if (!moving?.allowed.moveTo || !badge.trim()) return;
     const card = moving, target = moving.allowed.moveTo;
-    act(`move-${card.id}`, async () => { await svc.moveCard(card.id, target, badge.trim()); setMoving(null); }, 'Card movido e OS iniciada.');
+    act(`move-${card.id}`, async () => { const next = await svc.moveCard(card.id, target, badge.trim()); setMoving(null); return next; }, 'Card movido e OS iniciada.');
   };
+  const openClose = (card: BoardCard) => { setCloseReason(''); setClosing(card); };
   const confirmClose = () => {
-    if (!closing) return;
-    const card = closing;
-    act(`close-${card.id}`, async () => { await svc.closeOrder(card.id); setClosing(null); }, 'OP excluída.');
+    if (!closing || closeReason.trim().length < 3) return;
+    const card = closing, reason = closeReason.trim();
+    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id, reason); setClosing(null); return next; }, 'OP encerrada.');
   };
   const confirmFinish = () => {
     if (!finishing?.allowed.finishStepId) return;
     const card = finishing;
     act(`finish-${card.id}`, async () => {
-      await svc.finishStep(card.id, card.allowed.finishStepId!, { lossQuantity: Number(loss.quantity) || 0, lossReasonId: loss.reasonId || null, notes: loss.notes.trim() || null });
+      const next = await svc.finishStep(card.id, card.allowed.finishStepId!, { lossQuantity: Number(loss.quantity) || 0, lossReasonId: loss.reasonId || null, notes: loss.notes.trim() || null });
       setFinishing(null);
-    }, 'OS finalizada.');
+      return next;
+    }, next => finishToast(next, card.id, card.column));
   };
 
   if (error && !board) return <DashboardLayout><div className="p-6 text-destructive">{error}</div></DashboardLayout>;
@@ -239,7 +246,7 @@ export default function BoardClient() {
             <h1 className="text-2xl font-semibold">Kanban de OPs</h1>
             <p className="text-sm text-muted-foreground">
               {board.actorWorker ? <>Você age como <strong>{board.actorWorker.name}</strong>.</> : 'Seu usuário não está vinculado a um funcionário: só administradores agem sem vínculo.'}
-              {' '}O card só passa de fase quando a OS terminou, e quem passa é o líder da fase. Nas colunas de operação, o card entra com o crachá de quem executa.
+              {' '}O card só passa de fase quando a OS terminou, e quem passa é o líder da fase. Nas colunas de operação, o card entra com o crachá de quem executa. Ao finalizar a última OS, a OP vai sozinha para Concluído.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -258,7 +265,7 @@ export default function BoardClient() {
             return (
               <div key={column.key} className="flex w-64 shrink-0 flex-col gap-2 rounded-lg bg-muted/40 p-2">
                 <div className="flex items-center justify-between px-1 text-sm font-semibold"><span>{column.name}</span><Badge variant="secondary">{inColumn.length}</Badge></div>
-                {inColumn.map(card => <CardView key={card.id} card={card} board={board} busy={busy} act={act} openFinish={openFinish} openMove={openMove} openClose={setClosing} />)}
+                {inColumn.map(card => <CardView key={card.id} card={card} board={board} busy={busy} act={act} openFinish={openFinish} openMove={openMove} openClose={openClose} />)}
               </div>
             );
           })}
@@ -307,14 +314,16 @@ export default function BoardClient() {
 
       <Dialog open={closing !== null} onOpenChange={o => !o && setClosing(null)}>
         <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>Excluir a OP {closing ? opLabel(closing) : ''}?</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Encerrar a OP {closing ? opLabel(closing) : ''}?</DialogTitle></DialogHeader>
           <p className="text-sm text-muted-foreground">
             {closing?.description ?? closing?.sku} · {closing ? fmt(closing.quantity) : ''} un. A OP sai do quadro e não conta mais em nenhum relatório
-            nem no "Em OP" do gerador. As OPs das partes para o corte, se houver, saem junto. Fica registrada como encerrada.
+            nem no &quot;Em OP&quot; do gerador. As partes ainda abertas saem junto; as já concluídas ficam como estão. Fica registrada como encerrada, com o motivo.
           </p>
+          <div className="space-y-1"><Label htmlFor="close-reason">Motivo (obrigatório, mínimo de 3 caracteres)</Label>
+            <Textarea id="close-reason" rows={2} maxLength={300} value={closeReason} onChange={e => setCloseReason(e.target.value)} /></div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setClosing(null)}>Cancelar</Button>
-            <Button variant="destructive" onClick={confirmClose} disabled={busy !== null}>{busy?.startsWith('close') && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Excluir OP</Button>
+            <Button variant="destructive" onClick={confirmClose} disabled={busy !== null || closeReason.trim().length < 3}>{busy?.startsWith('close') && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Encerrar OP</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

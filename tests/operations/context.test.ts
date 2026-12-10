@@ -1,6 +1,6 @@
 import { beforeEach, expect, it } from 'vitest';
 import { resetDatabase, seedUser, adminDb, cookieJar } from '../helpers/firestore';
-import { createSessionToken, hashPassword } from '@/lib/server-auth';
+import { createSessionToken, hashPassword, sessionTokenFromRequest } from '@/lib/server-auth';
 import { requireWebContext } from '@/server/operations/context';
 import { requireOperation } from '@/server/operations/common';
 const user = { id: 'operations-user', email: 'operations@example.test', name: 'Operations', role: 'Vendedor' };
@@ -20,4 +20,20 @@ it('refuses temporary credentials, inactive pages and unauthorized writes', asyn
   expect(() => requireOperation({ ...context, inactivePages: ['/vendas'] }, 'vendas:read')).toThrow();
   await adminDb.collection('users').doc(user.id).update({ mustChangePassword: true });
   await expect(requireWebContext()).rejects.toThrow();
+});
+
+it('recusa sessão forjada com 401 e continua lendo papel e configurações a cada pedido', async () => {
+  await expect(requireWebContext(new Request('http://localhost/api/operations/production-kanban', { headers: { cookie: 'brsteel_session=forjado.assinatura' } })))
+    .rejects.toMatchObject({ status: 401 });
+  await adminDb.collection('appSettings').doc('general').set({ inactivePages: ['/producao/quadro'] });
+  const request = new Request('http://localhost/api/operations/production-kanban', { headers: { cookie: `brsteel_session=${createSessionToken(user)}` } });
+  const context = await requireWebContext(request);
+  expect(context.inactivePages).toEqual(['/producao/quadro']);
+  expect(context.actor.role).toBe('Vendedor');
+});
+
+it('lê o token do cookie da requisição', () => {
+  expect(sessionTokenFromRequest(new Request('http://localhost/', { headers: { cookie: 'outro=1; brsteel_session=abc%2Edef' } }))).toBe('abc.def');
+  expect(sessionTokenFromRequest(new Request('http://localhost/'))).toBeNull();
+  expect(sessionTokenFromRequest(new Request('http://localhost/', { headers: { cookie: 'brsteel_session=%E0%A4%A' } }))).toBeNull();
 });

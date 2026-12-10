@@ -2,8 +2,8 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, startError,
-  type KanbanActor, type KanbanOrder, type KanbanTeam,
+  DONE, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError,
+  type KanbanActor, type KanbanOrder, type KanbanTeam, type PartsCount, type StepStatus,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
 import { businessMinutes, type WorkPeriod } from '@/lib/pcp/business-time';
@@ -16,43 +16,96 @@ type Row = Record<string, unknown>;
 type Queryable = Pool | PoolClient;
 
 const refuse = (message: string | null) => { if (message) throw new OperationError('INVALID_INPUT', message); };
+function fail(message: string): never { throw new OperationError('INVALID_INPUT', message); }
+
+/** Crachá bipado → funcionário, com a mesma normalização do cadastro e do login. */
+function workerByBadge(workers: Row[], badge: string | null | undefined): Row {
+  if (!badge?.trim()) fail('Bipe ou digite o crachá de quem vai executar.');
+  const code = normalizeBadge(badge);
+  // Antes da migration do formato, um código repetido em maiúsculas e minúsculas ainda pode existir: nesse caso,
+  // recusa em vez de escolher uma pessoa por acaso.
+  const matches = code ? workers.filter(w => normalizeBadge(String(w.badge)) === code) : [];
+  if (matches.length > 1) fail('Este crachá está repetido no cadastro de funcionários. Corrija na Engenharia antes de bipar.');
+  return matches[0] ?? fail('Crachá não encontrado.');
+}
+
 const iso = (value: unknown) => (value ? (value as Date).toISOString() : null);
 
-/** Tudo o que as regras precisam saber sobre equipes, funcionários e o usuário logado. */
+/** Tudo o que as regras precisam saber sobre equipes, funcionários e o usuário logado, numa consulta só (chamado nº 6). */
 async function loadPeople(db: Queryable, actor: BoardActor) {
-  const workers = (await db.query('select id, name, badge, active, user_id from brsteel_pcp.workers')).rows as Row[];
-  const members = (await db.query('select team_id, worker_id from brsteel_pcp.work_team_members')).rows as Row[];
-  const teamOps = (await db.query('select team_id, operation_id from brsteel_pcp.work_team_operations')).rows as Row[];
-  const teams: KanbanTeam[] = ((await db.query("select id, leader_id from brsteel_pcp.work_teams where status = 'aberto'")).rows as Row[])
-    .map(t => ({ leaderId: (t.leader_id as string) ?? null,
-      memberIds: members.filter(m => m.team_id === t.id).map(m => String(m.worker_id)),
-      operationIds: teamOps.filter(o => o.team_id === t.id).map(o => String(o.operation_id)) }));
+  const row = (await db.query(`select
+      coalesce((select json_agg(json_build_object('id', w.id, 'name', w.name, 'badge', w.badge, 'active', w.active, 'user_id', w.user_id))
+        from brsteel_pcp.workers w), '[]') workers,
+      coalesce((select json_agg(json_build_object('leader_id', t.leader_id,
+          'member_ids', coalesce((select json_agg(m.worker_id) from brsteel_pcp.work_team_members m where m.team_id = t.id), '[]'),
+          'operation_ids', coalesce((select json_agg(o.operation_id) from brsteel_pcp.work_team_operations o where o.team_id = t.id), '[]')))
+        from brsteel_pcp.work_teams t where t.status = 'aberto'), '[]') teams,
+      coalesce((select json_agg(json_build_object('worker_id', x.worker_id, 'operation_id', x.operation_id))
+        from brsteel_pcp.worker_operations x), '[]') worker_ops`)).rows[0] as {
+    workers: Row[]; teams: { leader_id: string | null; member_ids: string[]; operation_ids: string[] }[];
+    worker_ops: { worker_id: string; operation_id: string }[];
+  };
+  const workers = row.workers;
+  const teams: KanbanTeam[] = row.teams.map(t => ({
+    leaderId: t.leader_id ?? null, memberIds: t.member_ids.map(String), operationIds: t.operation_ids.map(String) }));
   const workerOps = new Map<string, string[]>();
-  for (const r of (await db.query('select worker_id, operation_id from brsteel_pcp.worker_operations')).rows as Row[]) {
-    workerOps.set(String(r.worker_id), [...(workerOps.get(String(r.worker_id)) ?? []), String(r.operation_id)]);
-  }
+  for (const r of row.worker_ops) workerOps.set(String(r.worker_id), [...(workerOps.get(String(r.worker_id)) ?? []), String(r.operation_id)]);
   const me = workers.find(w => w.user_id === actor.userId && w.active);
   const kanbanActor: KanbanActor = { isAdmin: actor.isAdmin, workerId: me ? String(me.id) : null };
   return { workers, teams, workerOps, kanbanActor, me };
 }
 
-/** Lê a OP com suas OS no formato das regras. `lock` trava a OP para a gravação. */
-async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string }> {
-  const order = (await db.query(`select id, status, phase_id, quantity,
-      (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
-    from brsteel_pcp.production_orders o where id = $1${lock ? ' for update' : ''}`, [orderId])).rows[0] as Row | undefined;
+type OrderStepRow = { id: string; operation_id: string; phase_id: string; position: number; status: StepStatus;
+  worker_id: string | null; predecessor_step_id: string | null; paused: boolean };
+
+/** Contagem das partes da OP `o` (abertas: em "A produzir", em produção ou suspensas), como JSON (chamado nº 9). */
+const PARTS_SQL = `(select json_build_object('total', count(*), 'open', count(*) filter (where c.status in ('a_produzir', 'produzindo', 'suspenso')),
+    'concluded', count(*) filter (where c.status = 'concluido')) from brsteel_pcp.production_orders c where c.parent_order_id = o.id) parts`;
+
+/** Lê a OP com suas OS no formato das regras, numa consulta só. `lock` trava a OP para a gravação. */
+async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string; parentId: string | null }> {
+  const order = (await db.query(`select o.status, o.phase_id, o.quantity, o.kind, o.parent_order_id, ${PARTS_SQL},
+      (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total,
+      coalesce((select json_agg(json_build_object('id', t.id, 'operation_id', t.operation_id, 'phase_id', op.phase_id, 'position', t.position,
+          'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id,
+          'paused', exists (select 1 from brsteel_pcp.production_order_step_pauses p where p.step_id = t.id and p.resumed_at is null))
+          order by t.position)
+        from brsteel_pcp.production_order_steps t join brsteel_pcp.production_operations op on op.id = t.operation_id
+        where t.order_id = o.id), '[]') steps
+    from brsteel_pcp.production_orders o where o.id = $1${lock ? ' for update' : ''}`, [orderId])).rows[0] as Row | undefined;
   if (!order) throw new OperationError('NOT_FOUND', 'OP não encontrada.', 404);
-  const steps = (await db.query(`select t.id, t.operation_id, op.phase_id, t.position, t.status, t.worker_id, t.predecessor_step_id,
-      exists (select 1 from brsteel_pcp.production_order_step_pauses p where p.step_id = t.id and p.resumed_at is null) paused
-    from brsteel_pcp.production_order_steps t join brsteel_pcp.production_operations op on op.id = t.operation_id
-    where t.order_id = $1 order by t.position`, [orderId])).rows as Row[];
   return {
     id: orderId, status: order.status as KanbanOrder['status'], phaseId: (order.phase_id as string) ?? null,
+    kind: order.kind as KanbanOrder['kind'], parts: order.parts as PartsCount, parentId: (order.parent_order_id as string) ?? null,
     quantity: Number(order.quantity), lossTotal: Number(order.loss_total),
-    steps: steps.map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id), position: Number(s.position),
-      status: s.status as KanbanOrder['steps'][number]['status'], workerId: (s.worker_id as string) ?? null,
-      predecessorId: (s.predecessor_step_id as string) ?? null, paused: Boolean(s.paused) })),
+    steps: (order.steps as OrderStepRow[]).map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id),
+      position: Number(s.position), status: s.status, workerId: s.worker_id ?? null, predecessorId: s.predecessor_step_id ?? null,
+      paused: Boolean(s.paused) })),
   };
+}
+
+/** Quem fez o último movimento desta OP para `target` (coluna de destino gravada no evento). */
+async function lastMoverOf(db: Queryable, orderId: string, target: string): Promise<string | null> {
+  const row = (await db.query(`select user_id from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move' and to_column = $2 order by created_at desc limit 1`, [orderId, target])).rows[0] as Row | undefined;
+  return row ? String(row.user_id) : null;
+}
+
+/**
+ * Depois que uma parte sai do quadro, a OP-mãe de corte conclui se não sobrou parte aberta e ao menos uma foi
+ * concluída (chamado nº 9). Roda na mesma transação de quem tirou a parte do quadro.
+ * Depende da transação SERIALIZABLE de `withOperationalWrite`: duas partes irmãs finalizadas ao mesmo tempo não
+ * deixam a mãe sem concluir, porque uma das transações é refeita.
+ */
+async function concludeCorteMother(client: PoolClient, parentId: string | null, actor: BoardActor, workerId: string | null) {
+  if (!parentId) return;
+  const mother = await loadOrder(client, parentId, true);
+  if (mother.status !== 'a_produzir' && mother.status !== 'produzindo') return;
+  if (!isCorteMother(mother) || !corteMotherCompletes(mother.parts!)) return;
+  await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [parentId]);
+  await event(client, { orderId: parentId, kind: 'move', from: columnOf(mother), to: DONE, workerId, userId: actor.userId,
+    payload: { automatic: true, reason: 'partes-concluidas' } });
+  await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: parentId } });
 }
 
 async function event(client: PoolClient, row: { orderId: string; stepId?: string | null; kind: 'move' | 'start' | 'finish' | 'loss' | 'pause' | 'resume' | 'close' | 'priority';
@@ -68,19 +121,30 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       const client = await pool.connect();
       try {
         await client.query('begin isolation level repeatable read read only');
-        const phases = (await client.query(`select p.id, p.name, p.asks_badge from brsteel_pcp.production_phases p
-          join brsteel_pcp.production_lines l on l.id = p.line_id where l.active order by l.name, p.position`)).rows as Row[];
+        // Cadastros que o quadro usa, numa consulta só: cada consulta é uma viagem ao banco (chamado nº 6).
+        const ref = (await client.query(`select transaction_timestamp() as_of,
+            coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'asks_badge', p.asks_badge) order by l.name, p.position)
+              from brsteel_pcp.production_phases p join brsteel_pcp.production_lines l on l.id = p.line_id where l.active), '[]') phases,
+            coalesce((select json_agg(json_build_object('id', r.id, 'name', r.name) order by r.name)
+              from brsteel_pcp.loss_reasons r where r.active), '[]') reasons,
+            coalesce((select json_agg(json_build_object('weekday', w.weekday, 'starts_at', w.starts_at, 'ends_at', w.ends_at))
+              from brsteel_pcp.work_periods w), '[]') periods,
+            coalesce((select json_agg(h.day::text) from brsteel_pcp.holidays h), '[]') holidays`)).rows[0] as {
+          as_of: Date; phases: { id: string; name: string; asks_badge: boolean }[]; reasons: { id: string; name: string }[];
+          periods: { weekday: number; starts_at: string; ends_at: string }[]; holidays: string[];
+        };
+        const phases = ref.phases;
         // Quadro do dia a dia: o que está em produção e os últimos concluídos.
         const orders = (await client.query(`select * from (
             select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
-              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
+              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total, ${PARTS_SQL}
             from brsteel_pcp.production_orders o where o.status in ('a_produzir', 'produzindo')
             union all
             select * from (select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
-              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
-              from brsteel_pcp.production_orders o where o.status = 'concluido' order by o.updated_at desc limit 50) done
+              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total, ${PARTS_SQL}
+              from brsteel_pcp.production_orders o where o.status = 'concluido' order by o.updated_at desc, o.number desc limit 50) done
           ) cards order by number`)).rows as Row[];
         const ids = orders.map(o => o.id);
         const steps = (await client.query(`select t.id, t.order_id, t.operation_id, op.name as operation_name, op.phase_id, t.position, t.status,
@@ -92,10 +156,10 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           where l.order_id = any($1) order by l.created_at`, [ids])).rows as Row[];
         const pauses = (await client.query(`select step_id, paused_at, resumed_at from brsteel_pcp.production_order_step_pauses
           where order_id = any($1) order by paused_at`, [ids])).rows as Row[];
-        const reasons = (await client.query('select id, name from brsteel_pcp.loss_reasons where active order by name')).rows as Row[];
-        const periods: WorkPeriod[] = ((await client.query('select weekday, starts_at, ends_at from brsteel_pcp.work_periods')).rows as Row[])
+        const reasons = ref.reasons;
+        const periods: WorkPeriod[] = ref.periods
           .map(p => ({ weekday: Number(p.weekday), startsAt: String(p.starts_at).slice(0, 5), endsAt: String(p.ends_at).slice(0, 5) }));
-        const holidays = new Set(((await client.query('select day::text as day from brsteel_pcp.holidays')).rows as Row[]).map(h => String(h.day)));
+        const holidays = new Set(ref.holidays.map(String));
         const people = await loadPeople(client, actor);
         await client.query('commit');
 
@@ -106,6 +170,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           const orderSteps = steps.filter(s => s.order_id === o.id);
           const state: KanbanOrder = {
             status: o.status as KanbanOrder['status'], phaseId: (o.phase_id as string) ?? null, quantity: Number(o.quantity), lossTotal: Number(o.loss_total),
+            kind: o.kind as KanbanOrder['kind'], parts: o.parts as PartsCount,
             steps: orderSteps.map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id), position: Number(s.position),
               status: s.status as KanbanOrder['steps'][number]['status'], workerId: (s.worker_id as string) ?? null, predecessorId: (s.predecessor_step_id as string) ?? null,
               paused: pauses.some(p => p.step_id === s.id && !p.resumed_at) })),
@@ -132,7 +197,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           return {
             id: String(o.id), number: Number(o.number), iappNumber: (o.iapp_number as string) ?? null,
             urgent: o.priority === 'urgente', origin: o.origin as BoardCard['origin'], salesOrderNumber: (o.bling_order_number as string) ?? null,
-            parentNumber: o.parent_number == null ? null : Number(o.parent_number), kind: o.kind as OrderKind, sku: String(o.sku), description: (o.description as string) ?? null,
+            parentNumber: o.parent_number == null ? null : Number(o.parent_number),
+            parts: (o.parts as PartsCount).total > 0 ? (o.parts as PartsCount) : null, kind: o.kind as OrderKind, sku: String(o.sku), description: (o.description as string) ?? null,
             quantity: state.quantity, currentQuantity: currentQuantity(state), column: columnOf(state), createdAt: iso(o.created_at)!,
             steps: boardSteps,
             totals: { runMinutes: boardSteps.reduce((n, t) => n + (t.runMinutes ?? 0), 0), waitMinutes: boardSteps.reduce((n, t) => n + (t.waitMinutes ?? 0) + t.pausedMinutes, 0) },
@@ -154,7 +220,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           cards: cards.sort(queueOrder), lossReasons: reasons.map(r => ({ id: String(r.id), name: String(r.name) })),
           actorWorker: people.me ? { id: String(people.me.id), name: String(people.me.name) } : null,
         };
-        return result(board, 'postgres');
+        // `asOf` é o instante da leitura no banco: a tela compara leituras e gravações pelo mesmo relógio (chamado nº 6).
+        return result(board, 'postgres', [], null, ref.as_of.toISOString());
       } catch (error) {
         await client.query('rollback').catch(() => undefined);
         throw error;
@@ -167,26 +234,30 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
-        refuse(moveError(order, target, people.kanbanActor, people.teams));
         const asksBadge = target !== DONE && Boolean((await client.query(
           'select asks_badge from brsteel_pcp.production_phases where id = $1', [target])).rows[0]?.asks_badge);
+        // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
+        if (columnOf(order) === target) {
+          // Quem acabou de fazer este movimento pode repeti-lo, mesmo quando o roteiro aponta outro líder (OP importada
+          // do iApp com OS já executadas, fase pulada). A checagem continua antes de qualquer consulta ao crachá.
+          const denied = repeatedMoveError(order, target, people.kanbanActor, people.teams);
+          if (denied && await lastMoverOf(client, orderId, target) !== actor.userId) refuse(denied);
+          const executorId = asksBadge ? String(workerByBadge(people.workers, badge).id) : null;
+          const repeated = repeatedMove(order, target, executorId);
+          if (repeated === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
+          if (repeated === 'idle') refuse('Este card já está nesta coluna. Inicie a OS pelo card.');
+          return result(null, 'postgres');
+        }
+        refuse(moveError(order, target, people.kanbanActor, people.teams));
         // Na coluna de operação, o card só entra com quem vai executar: o líder bipa o crachá e a OS começa.
         let executor: { workerId: string; stepId: string } | null = null;
         if (asksBadge) {
-          if (!badge?.trim()) refuse('Bipe ou digite o crachá de quem vai executar.');
-          const code = normalizeBadge(badge);
-          // Mesma normalização do cadastro e do login. Antes da migration do formato, um código repetido em
-          // maiúsculas e minúsculas ainda pode existir: nesse caso, recusa em vez de escolher uma pessoa por acaso.
-          const matches = code ? people.workers.filter(w => normalizeBadge(String(w.badge)) === code) : [];
-          if (matches.length > 1) refuse('Este crachá está repetido no cadastro de funcionários. Corrija na Engenharia antes de bipar.');
-          const worker = matches[0];
-          if (!worker) refuse('Crachá não encontrado.');
+          const worker = workerByBadge(people.workers, badge);
           const moved: KanbanOrder = { ...order, status: 'produzindo', phaseId: target };
-          const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto');
-          if (!step) refuse('Não há OS para iniciar nesta coluna.');
-          refuse(startError(moved, step!.id, String(worker!.id), people.workerOps.get(String(worker!.id)) ?? [], Boolean(worker!.active),
+          const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto') ?? fail('Não há OS para iniciar nesta coluna.');
+          refuse(startError(moved, step.id, String(worker.id), people.workerOps.get(String(worker.id)) ?? [], Boolean(worker.active),
             people.kanbanActor, people.teams, true));
-          executor = { workerId: String(worker!.id), stepId: step!.id };
+          executor = { workerId: String(worker.id), stepId: step.id };
         }
         const from = columnOf(order);
         if (target === DONE) {
@@ -196,6 +267,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         }
         await event(client, { orderId, kind: 'move', from, to: target, workerId: people.kanbanActor.workerId, userId: actor.userId });
         await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+        if (target === DONE) await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
         if (executor) {
           await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', worker_id = $2, started_at = now() where id = $1`,
             [executor.stepId, executor.workerId]);
@@ -243,7 +315,15 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
             values ($1, $2, $3, $4, $5, $6)`, [orderId, stepId, input.lossQuantity, input.lossReasonId, input.notes, actor.userId]);
           await event(client, { orderId, stepId, kind: 'loss', workerId, userId: actor.userId, payload: { quantity: input.lossQuantity, reasonId: input.lossReasonId } });
         }
-        await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
+        // Chamado nº 8: a OS finalizada era a última do roteiro, então a OP vai para Concluído na mesma transação.
+        if (finishCompletesOrder(order, stepId)) {
+          await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
+          await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
+          await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+          await concludeCorteMother(client, order.parentId, actor, workerId);
+        } else {
+          await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
+        }
         await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: stepId } });
         return result(null, 'postgres');
       });
@@ -275,23 +355,24 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       });
     },
 
-    async close(orderId: string, actor: BoardActor) {
+    async close(orderId: string, actor: BoardActor, reason: string) {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
         refuse(closeError(order, people.kanbanActor));
-        // As OPs filhas (partes para o corte) saem junto, desde que nenhuma tenha começado.
-        const children = ((await client.query(`select id from brsteel_pcp.production_orders where parent_order_id = $1
-          and status not in ('encerrado') order by number for update`, [orderId])).rows as Row[]).map(r => String(r.id));
-        for (const childId of children) {
-          if (closeError(await loadOrder(client, childId, false), people.kanbanActor)) refuse('Uma OP filha desta OP já começou: ela não pode ser excluída.');
+        // As partes ainda abertas saem junto; as concluídas ou já encerradas ficam como estão (chamado nº 9).
+        const openParts = (await client.query(`select id, coalesce(phase_id::text, 'a_produzir') as column_key from brsteel_pcp.production_orders
+          where parent_order_id = $1 and status in ('a_produzir', 'produzindo', 'suspenso') order by number for update`, [orderId])).rows as Row[];
+        const targets = [{ id: orderId, from: columnOf(order), payload: { reason } as object },
+          ...openParts.map(p => ({ id: String(p.id), from: String(p.column_key), payload: { reason, parentOrderId: orderId } as object }))];
+        for (const target of targets) {
+          await client.query(`update brsteel_pcp.production_orders set status = 'encerrado', updated_at = now() where id = $1`, [target.id]);
+          await event(client, { orderId: target.id, kind: 'close', from: target.from, workerId: people.kanbanActor.workerId, userId: actor.userId,
+            payload: target.payload });
+          await recordWriteAudit(client, { operation: 'pcp.closeOrder', actor, target: { collection: 'pcp.orders', id: target.id } });
         }
-        for (const id of [orderId, ...children]) {
-          await client.query(`update brsteel_pcp.production_orders set status = 'encerrado', updated_at = now() where id = $1`, [id]);
-          await event(client, { orderId: id, kind: 'close', from: TODO, workerId: people.kanbanActor.workerId, userId: actor.userId,
-            payload: id === orderId ? {} : { parentOrderId: orderId } });
-          await recordWriteAudit(client, { operation: 'pcp.closeOrder', actor, target: { collection: 'pcp.orders', id } });
-        }
+        // Encerrar a última parte aberta pode concluir a OP-mãe de corte.
+        await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
         return result(null, 'postgres');
       });
     },
