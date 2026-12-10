@@ -355,9 +355,10 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   c = await card();
   assert.equal(c.column, 'concluido');
   assert.equal(c.allowed.moveTo, null);
-  const autoMove = (await pool.query(`select payload from brsteel_pcp.production_order_events
-    where order_id = $1 and kind = 'move' order by created_at desc limit 1`, [orderId])).rows[0];
-  assert.deepEqual(autoMove.payload, { automatic: true });
+  const autoMove = (await pool.query(`select from_column, to_column, worker_id, user_id, payload from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move' and to_column = 'concluido' order by created_at desc limit 1`, [orderId])).rows[0];
+  assert.deepEqual(autoMove, { from_column: dobrar.phaseId, to_column: 'concluido', worker_id: dobrador, user_id: 'u-lider', payload: { automatic: true } });
+  assert.equal(Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.moveOrder' and target_id = $1`, [orderId])).rows[0].count) >= 1, true);
   // Chamado nº 6: "Passar para Concluído" em dois cliques ao mesmo tempo, numa tela desatualizada, não dá erro nem grava nada.
   await Promise.all([kanban.move(orderId, 'concluido', asLider), kanban.move(orderId, 'concluido', asLider)]);
   c = await card();
@@ -905,4 +906,5 @@ test('correção do chamado nº 8: conclui só as OPs com todas as OS executadas
   // Segunda execução: nada mais a concluir, nenhum evento novo.
   await pool.query(concludeSql());
   assert.equal(Number((await pool.query('select count(*) from brsteel_pcp.production_order_events where order_id = $1', [parada])).rows[0].count), 1);
+  assert.equal(await audits(), auditsBefore + 1);
 });

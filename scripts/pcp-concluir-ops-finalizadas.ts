@@ -18,32 +18,36 @@ const finished = `o.status in ('a_produzir', 'produzindo')
     and exists (select 1 from ${s}.production_order_steps t where t.order_id = o.id)
     and not exists (select 1 from ${s}.production_order_steps t where t.order_id = o.id and t.status <> 'executada')`;
 
-/** Consulta só de leitura: quantas OPs a correção concluiria, por tipo e coluna. */
+/** Consulta só de leitura: quantas OPs a correção concluiria, por tipo, origem e coluna. */
 export function checkSql(): string {
-  return `select o.kind, coalesce(p.name, 'A produzir') as coluna, count(*)::int as ops
+  return `select o.kind, o.origin, coalesce(p.name, 'A produzir') as coluna, count(*)::int as ops
 from ${s}.production_orders o left join ${s}.production_phases p on p.id = o.phase_id
 where ${finished}
-group by 1, 2 order by 1, 2;
+group by 1, 2, 3 order by 1, 2, 3;
 `;
 }
 
-/** Transação da correção: conclui as OPs, grava um evento `move` por OP e uma linha de auditoria para o lote. */
+/** Transação da correção: conclui as OPs, grava um evento `move` por OP e uma linha de auditoria para o lote, só gravada quando alguma OP foi concluída. */
 export function concludeSql(): string {
   return `begin;
 with alvo as (
   select o.id, coalesce(o.phase_id::text, 'a_produzir') as from_column
   from ${s}.production_orders o
   where ${finished}
+  order by o.number
   for update of o
 ), concluidas as (
   update ${s}.production_orders o set status = 'concluido', phase_id = null, updated_at = now()
   from alvo where o.id = alvo.id
   returning o.id, alvo.from_column
+), eventos as (
+  insert into ${s}.production_order_events (order_id, kind, from_column, to_column, user_id, payload)
+  select id, 'move', from_column, 'concluido', 'script', '{"automatic": true, "reason": "${CORRECTION_REASON}"}'::jsonb from concluidas
+  returning order_id
 )
-insert into ${s}.production_order_events (order_id, kind, from_column, to_column, user_id, payload)
-select id, 'move', from_column, 'concluido', 'script', '{"automatic": true, "reason": "${CORRECTION_REASON}"}'::jsonb from concluidas;
 insert into brsteel_write.audit (id, operation, user_id, source, target_collection, target_id)
-  values (gen_random_uuid()::text, 'pcp.concludeFinishedOrders', 'script', 'web', 'pcp.orders', '${CORRECTION_REASON}');
+select gen_random_uuid()::text, 'pcp.concludeFinishedOrders', 'script', 'web', 'pcp.orders', '${CORRECTION_REASON}'
+where exists (select 1 from eventos);
 commit;
 `;
 }
