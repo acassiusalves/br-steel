@@ -3,13 +3,15 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { rejectCrossOrigin } from '@/server/access/request';
 import { OperationError, serialize } from './common';
-export async function operationJson(action: () => Promise<unknown>) {
-  try { return NextResponse.json({ ok: true, ...serialize(await action()) as object }, { headers: { 'Cache-Control': 'no-store' } }); }
+import type { ServerTimer } from './server-timing';
+export async function operationJson(action: () => Promise<unknown>, timer?: ServerTimer) {
+  const headers = (): Record<string, string> => ({ 'Cache-Control': 'no-store', ...(timer ? { 'Server-Timing': timer.header() } : {}) });
+  try { const value = await action(); return NextResponse.json({ ok: true, ...serialize(value) as object }, { headers: headers() }); }
   catch (error) {
     const known = error instanceof OperationError ? error : error instanceof z.ZodError
       ? new OperationError('INVALID_INPUT', 'Dados inválidos. Confira os campos e tente novamente.')
       : new OperationError('UNAVAILABLE', 'Não foi possível concluir a operação. Tente novamente.', 503);
-    return NextResponse.json({ ok: false, code: known.code, error: known.message }, { status: known.status, headers: { 'Cache-Control': 'no-store' } });
+    return NextResponse.json({ ok: false, code: known.code, error: known.message }, { status: known.status, headers: headers() });
   }
 }
 export async function readOperationBody(request: Request): Promise<unknown> {
