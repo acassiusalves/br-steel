@@ -29,5 +29,12 @@
       "path": "/api/cron/pcp-sales-invoices",
       "schedule": "*/15 * * * *"
     }
-  ]
+  ],
+  "functions": {
+    "src/app/api/operations/production-kanban/route.ts": {
+      "regions": [
+        "gru1"
+      ]
+    }
+  }
 }
