@@ -907,7 +907,7 @@ test('correção do chamado nº 8: conclui só as OPs com todas as OS executadas
   const aberta = await order('SKU-FIX-2', 'produzindo', 'em_execucao');
   const concluida = await order('SKU-FIX-3', 'concluido', 'executada');
   const pending = async () => ((await pool.query(checkSql())).rows as { ops: number }[]).reduce((n, r) => n + Number(r.ops), 0);
-  const audits = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders'`)).rows[0].count);
+  const audits = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders' and target_id = 'correcao-chamado-8'`)).rows[0].count);
   const status = async (id: string) => (await pool.query('select status, phase_id from brsteel_pcp.production_orders where id = $1', [id])).rows[0];
 
   assert.ok(await pending() >= 1);
@@ -979,4 +979,31 @@ test('encerrar OP com motivo, em qualquer coluna; partes abertas saem junto (cha
   assert.equal(await status(b.children[1].id), 'encerrado');
   assert.equal(await status(b.motherId), 'concluido');
   assert.equal((await pool.query('select status from brsteel_pcp.production_order_steps where id = $1', [b.children[1].stepId])).rows[0].status, 'em_execucao');
+});
+
+test('correção do chamado nº 9: conclui a OP-mãe de corte sem parte aberta, uma vez', async () => {
+  const { checkSql, concludeSql } = await import('../../scripts/pcp-concluir-ops-finalizadas');
+  const pronta = await corteFamily(2);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = any($1)`, [pronta.children.map(c => c.id)]);
+  const aberta = await corteFamily(2);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = $1`, [aberta.children[0].id]);
+  const pending9 = async () => ((await pool.query(checkSql())).rows as { motivo: string; ops: number }[])
+    .filter(r => r.motivo === 'correcao-chamado-9').reduce((n, r) => n + Number(r.ops), 0);
+  const audits9 = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders' and target_id = 'correcao-chamado-9'`)).rows[0].count);
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+
+  assert.ok(await pending9() >= 1);
+  const auditsBefore = await audits9();
+  await pool.query(concludeSql());
+  assert.equal(await status(pronta.motherId), 'concluido');
+  assert.equal(await status(aberta.motherId), 'a_produzir');
+  const moves = (await pool.query(`select from_column, user_id, payload from brsteel_pcp.production_order_events where order_id = $1 and kind = 'move'`, [pronta.motherId])).rows;
+  assert.deepEqual(moves, [{ from_column: 'a_produzir', user_id: 'script', payload: { automatic: true, reason: 'correcao-chamado-9' } }]);
+  assert.equal(await pending9(), 0);
+  assert.equal(await audits9(), auditsBefore + 1);
+
+  // Segunda execução: nada mais a concluir, nenhum evento e nenhuma auditoria nova.
+  await pool.query(concludeSql());
+  assert.equal(Number((await pool.query(`select count(*) from brsteel_pcp.production_order_events where order_id = $1 and kind = 'move'`, [pronta.motherId])).rows[0].count), 1);
+  assert.equal(await audits9(), auditsBefore + 1);
 });
