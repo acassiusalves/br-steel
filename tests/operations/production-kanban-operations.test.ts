@@ -33,7 +33,7 @@ describe('Kanban de OPs: cada gravação devolve o quadro atualizado (chamado n�
     ['finish', { orderId: ORDER, stepId: STEP, finish: { lossQuantity: 0, lossReasonId: null, notes: null } }],
     ['pause', { orderId: ORDER, stepId: STEP, pause: true }],
     ['pause', { orderId: ORDER, stepId: STEP, pause: false }],
-    ['close', { orderId: ORDER }],
+    ['close', { orderId: ORDER, reason: 'OP duplicada' }],
     ['priority', { orderId: ORDER, urgent: true }],
   ] as const)('%s grava e depois lê o quadro', async (action, input) => {
     const { repository, calls } = fakeRepository();
@@ -43,9 +43,17 @@ describe('Kanban de OPs: cada gravação devolve o quadro atualizado (chamado n�
     expect(response.asOf).toBe(READ_AT);
   });
 
+  it('encerrar exige motivo de pelo menos 3 caracteres', async () => {
+    const { repository, calls } = fakeRepository();
+    const ops = createKanbanOperations(repository);
+    await expect(ops.close(ctx, { orderId: ORDER })).rejects.toThrow();
+    await expect(ops.close(ctx, { orderId: ORDER, reason: '  a ' })).rejects.toThrow();
+    expect(calls).toEqual([]);
+  });
+
   it('sem permissão de leitura, não grava nem lê', async () => {
     const { repository, calls } = fakeRepository();
-    await expect(createKanbanOperations(repository).close({ ...ctx, capabilities: ['producao:write'] }, { orderId: ORDER })).rejects.toThrow();
+    await expect(createKanbanOperations(repository).close({ ...ctx, capabilities: ['producao:write'] }, { orderId: ORDER, reason: 'OP duplicada' })).rejects.toThrow();
     expect(calls).toEqual([]);
   });
 

@@ -198,6 +198,7 @@ export default function BoardClient() {
   const [moving, setMoving] = React.useState<BoardCard | null>(null);
   const [badge, setBadge] = React.useState('');
   const [closing, setClosing] = React.useState<BoardCard | null>(null);
+  const [closeReason, setCloseReason] = React.useState('');
 
   React.useEffect(() => subscribeOperation(svc.getBoard, s => { apply(s); setError(null); }, e => setError(e.message)), [apply]);
 
@@ -214,10 +215,11 @@ export default function BoardClient() {
     const card = moving, target = moving.allowed.moveTo;
     act(`move-${card.id}`, async () => { const next = await svc.moveCard(card.id, target, badge.trim()); setMoving(null); return next; }, 'Card movido e OS iniciada.');
   };
+  const openClose = (card: BoardCard) => { setCloseReason(''); setClosing(card); };
   const confirmClose = () => {
     if (!closing) return;
     const card = closing;
-    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id); setClosing(null); return next; }, 'OP excluída.');
+    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id, closeReason.trim()); setClosing(null); return next; }, 'OP excluída.');
   };
   const confirmFinish = () => {
     if (!finishing?.allowed.finishStepId) return;
@@ -262,7 +264,7 @@ export default function BoardClient() {
             return (
               <div key={column.key} className="flex w-64 shrink-0 flex-col gap-2 rounded-lg bg-muted/40 p-2">
                 <div className="flex items-center justify-between px-1 text-sm font-semibold"><span>{column.name}</span><Badge variant="secondary">{inColumn.length}</Badge></div>
-                {inColumn.map(card => <CardView key={card.id} card={card} board={board} busy={busy} act={act} openFinish={openFinish} openMove={openMove} openClose={setClosing} />)}
+                {inColumn.map(card => <CardView key={card.id} card={card} board={board} busy={busy} act={act} openFinish={openFinish} openMove={openMove} openClose={openClose} />)}
               </div>
             );
           })}

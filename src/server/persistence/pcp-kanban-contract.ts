@@ -65,8 +65,8 @@ export interface KanbanRepository {
   finish(orderId: string, stepId: string, input: FinishInput, actor: BoardActor): Promise<OperationResult<null>>;
   pause(orderId: string, stepId: string, actor: BoardActor): Promise<OperationResult<null>>;
   resume(orderId: string, stepId: string, actor: BoardActor): Promise<OperationResult<null>>;
-  /** Exclui a OP de "A produzir": ela vira "encerrado" (com as OPs filhas) e sai do quadro e das contas. */
-  close(orderId: string, actor: BoardActor): Promise<OperationResult<null>>;
+  /** Encerra a OP em qualquer coluna do quadro, com motivo; as partes ainda abertas saem junto (chamado nº 9). */
+  close(orderId: string, actor: BoardActor, reason: string): Promise<OperationResult<null>>;
   /** Marca ou tira a urgência da OP e das OPs filhas que ainda estão no quadro. */
   setPriority(orderId: string, urgent: boolean, actor: BoardActor): Promise<OperationResult<null>>;
 }

@@ -411,12 +411,13 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   assert.equal((await card()).allowed.close, false);
   assert.equal((await kanban.board(asLider)).data.cards.find(x => x.id === extraId)!.allowed.close, false);
   assert.equal((await kanban.board(asAdmin)).data.cards.find(x => x.id === extraId)!.allowed.close, true);
-  await assert.rejects(kanban.close(extraId, asLider), /administrador/);
-  await assert.rejects(kanban.close(orderId, asAdmin), /no quadro/);
-  await kanban.close(extraId, asAdmin);
+  await assert.rejects(kanban.close(extraId, asLider, 'OP duplicada'), /administrador/);
+  await assert.rejects(kanban.close(orderId, asAdmin, 'OP duplicada'), /no quadro/);
+  await kanban.close(extraId, asAdmin, 'OP duplicada');
   assert.equal((await pool.query('select status from brsteel_pcp.production_orders where id = $1', [extraId])).rows[0].status, 'encerrado');
   assert.equal((await kanban.board(asAdmin)).data.cards.some(x => x.id === extraId), false);
-  assert.deepEqual((await pool.query('select kind from brsteel_pcp.production_order_events where order_id = $1', [extraId])).rows.map(r => r.kind), ['close']);
+  assert.deepEqual((await pool.query('select kind, payload from brsteel_pcp.production_order_events where order_id = $1', [extraId])).rows,
+    [{ kind: 'close', payload: { reason: 'OP duplicada' } }]);
   // A planilha do iApp do lote não leva a OP excluída.
   assert.equal((await createPostgresProductionOrderRepository(writerPool).exportIapp(extra.batchId, actor)).data.rows.length, 0);
 });
@@ -950,4 +951,32 @@ test('OP-mãe de corte conclui quando a última parte sai do quadro (chamado nº
   const moves = (await pool.query(`select from_column, to_column, user_id, payload from brsteel_pcp.production_order_events
     where order_id = $1 and kind = 'move'`, [motherId])).rows;
   assert.deepEqual(moves, [{ from_column: 'a_produzir', to_column: 'concluido', user_id: 'admin', payload: { automatic: true, reason: 'partes-concluidas' } }]);
+});
+
+test('encerrar OP com motivo, em qualquer coluna; partes abertas saem junto (chamado nº 9)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const noLoss = { lossQuantity: 0, lossReasonId: null, notes: null };
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+
+  // Mãe com uma parte concluída e uma aberta: encerrar a mãe leva a parte aberta junto e não mexe na concluída.
+  const a = await corteFamily(2);
+  await kanban.finish(a.children[0].id, a.children[0].stepId, noLoss, asAdmin);
+  await kanban.close(a.motherId, asAdmin, 'Pulmão cancelado');
+  assert.deepEqual([await status(a.motherId), await status(a.children[0].id), await status(a.children[1].id)], ['encerrado', 'concluido', 'encerrado']);
+  const closes = (await pool.query(`select order_id, payload from brsteel_pcp.production_order_events
+    where kind = 'close' and order_id = any($1)`, [[a.motherId, a.children[0].id, a.children[1].id]])).rows;
+  assert.deepEqual(new Map(closes.map(r => [r.order_id, r.payload])), new Map([
+    [a.motherId, { reason: 'Pulmão cancelado' }],
+    [a.children[1].id, { reason: 'Pulmão cancelado', parentOrderId: a.motherId }],
+  ]));
+
+  // Encerrar a última parte aberta, com outra já concluída, conclui a mãe. A OS em execução da parte encerrada fica como está.
+  const b = await corteFamily(2);
+  await kanban.finish(b.children[0].id, b.children[0].stepId, noLoss, asAdmin);
+  await kanban.close(b.children[1].id, asAdmin, 'Peça com defeito na chapa');
+  assert.equal(await status(b.children[1].id), 'encerrado');
+  assert.equal(await status(b.motherId), 'concluido');
+  assert.equal((await pool.query('select status from brsteel_pcp.production_order_steps where id = $1', [b.children[1].stepId])).rows[0].status, 'em_execucao');
 });

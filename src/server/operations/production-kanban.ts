@@ -59,8 +59,8 @@ export function createKanbanOperations(repository: KanbanRepository) {
     },
     async close(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
-      const data = z.object({ orderId: uuid }).strict().parse(input);
-      return freshBoard(ctx, () => repository.close(data.orderId, boardActor(ctx)));
+      const data = z.object({ orderId: uuid, reason: z.string().trim().min(3).max(300) }).strict().parse(input);
+      return freshBoard(ctx, () => repository.close(data.orderId, boardActor(ctx), data.reason));
     },
     async priority(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);

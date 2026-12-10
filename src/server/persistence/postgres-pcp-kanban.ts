@@ -353,23 +353,24 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       });
     },
 
-    async close(orderId: string, actor: BoardActor) {
+    async close(orderId: string, actor: BoardActor, reason: string) {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
         refuse(closeError(order, people.kanbanActor));
-        // As OPs filhas (partes para o corte) saem junto, desde que nenhuma tenha começado.
-        const children = ((await client.query(`select id from brsteel_pcp.production_orders where parent_order_id = $1
-          and status not in ('encerrado') order by number for update`, [orderId])).rows as Row[]).map(r => String(r.id));
-        for (const childId of children) {
-          if (closeError(await loadOrder(client, childId, false), people.kanbanActor)) refuse('Uma OP filha desta OP já começou: ela não pode ser excluída.');
+        // As partes ainda abertas saem junto; as concluídas ou já encerradas ficam como estão (chamado nº 9).
+        const openParts = (await client.query(`select id, coalesce(phase_id::text, 'a_produzir') as column_key from brsteel_pcp.production_orders
+          where parent_order_id = $1 and status in ('a_produzir', 'produzindo', 'suspenso') order by number for update`, [orderId])).rows as Row[];
+        const targets = [{ id: orderId, from: columnOf(order), payload: { reason } as object },
+          ...openParts.map(p => ({ id: String(p.id), from: String(p.column_key), payload: { reason, parentOrderId: orderId } as object }))];
+        for (const target of targets) {
+          await client.query(`update brsteel_pcp.production_orders set status = 'encerrado', updated_at = now() where id = $1`, [target.id]);
+          await event(client, { orderId: target.id, kind: 'close', from: target.from, workerId: people.kanbanActor.workerId, userId: actor.userId,
+            payload: target.payload });
+          await recordWriteAudit(client, { operation: 'pcp.closeOrder', actor, target: { collection: 'pcp.orders', id: target.id } });
         }
-        for (const id of [orderId, ...children]) {
-          await client.query(`update brsteel_pcp.production_orders set status = 'encerrado', updated_at = now() where id = $1`, [id]);
-          await event(client, { orderId: id, kind: 'close', from: TODO, workerId: people.kanbanActor.workerId, userId: actor.userId,
-            payload: id === orderId ? {} : { parentOrderId: orderId } });
-          await recordWriteAudit(client, { operation: 'pcp.closeOrder', actor, target: { collection: 'pcp.orders', id } });
-        }
+        // Encerrar a última parte aberta pode concluir a OP-mãe de corte.
+        await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
         return result(null, 'postgres');
       });
     },
