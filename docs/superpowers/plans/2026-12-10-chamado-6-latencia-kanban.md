@@ -448,6 +448,12 @@ git add src/lib/pcp/kanban-rules.ts src/server/persistence/postgres-pcp-kanban.t
 git commit -m "fix(pcp): segundo clique para passar o card não é mais erro" -m "Chamado nº 6. Mover para a coluna em que o card já está, com a mesma pessoa, devolve sucesso sem gravar." -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
+> **Ajuste na execução (revisões de 10/12/2026):** no movimento repetido, a autorização vem antes de qualquer consulta
+> ao crachá, porque o crachá também é login. Recebem a resposta o administrador, o líder da fase de origem
+> (`repeatedMoveError`) e quem fez o último movimento desta OP para a mesma coluna. Esse último caso cobre OP importada
+> do iApp e fase pulada. Card parado na coluna sem OS iniciada recebe "Este card já está nesta coluna. Inicie a OS pelo
+> card."
+
 ---
 
 ### Tarefa 3: menos viagens ao banco no quadro e nas gravações
@@ -1080,8 +1086,7 @@ Terminar a descrição com `🤖 Generated with [Claude Code](https://claude.com
 - [ ] **Passo 3: depois do merge e do deploy (com autorização do usuário), confirmar a região**
 
 Rodar: `curl -s -o /dev/null -D - https://br-steel.vercel.app/api/operations/production-kanban | grep -i x-vercel-id`
-Esperado: `x-vercel-id: gru1::gru1::…`. Se ainda aparecer `::iad1::`, a Vercel não aplicou `preferredRegion` a esta
-função. Nesse caso:
+Esperado: o segundo segmento de `x-vercel-id` é `gru1`. O primeiro é o ponto de entrada mais próximo de quem fez o pedido; o segundo é a região da função. Exemplo: `gru1::gru1::…`. Se o segundo segmento ainda for `iad1`, a Vercel não aplicou `preferredRegion` a esta função. Nesse caso:
 
 1. Remover a linha `export const preferredRegion = 'gru1';` e o comentário dela.
 2. Acrescentar ao `vercel.json`, no mesmo nível de `crons`:
