@@ -32,6 +32,7 @@ describe('Kanban de OPs: cada gravação devolve o quadro atualizado (chamado n�
     ['start', { orderId: ORDER, stepId: STEP, workerId: WORKER }],
     ['finish', { orderId: ORDER, stepId: STEP, finish: { lossQuantity: 0, lossReasonId: null, notes: null } }],
     ['pause', { orderId: ORDER, stepId: STEP, pause: true }],
+    ['pause', { orderId: ORDER, stepId: STEP, pause: false }],
     ['close', { orderId: ORDER }],
     ['priority', { orderId: ORDER, urgent: true }],
   ] as const)('%s grava e depois lê o quadro', async (action, input) => {
@@ -40,6 +41,12 @@ describe('Kanban de OPs: cada gravação devolve o quadro atualizado (chamado n�
     expect(calls).toHaveLength(2);
     expect(calls[1]).toBe('board');
     expect(response.asOf).toBe(READ_AT);
+  });
+
+  it('sem permissão de leitura, não grava nem lê', async () => {
+    const { repository, calls } = fakeRepository();
+    await expect(createKanbanOperations(repository).close({ ...ctx, capabilities: ['producao:write'] }, { orderId: ORDER })).rejects.toThrow();
+    expect(calls).toEqual([]);
   });
 
   it('não lê o quadro quando a gravação é recusada', async () => {

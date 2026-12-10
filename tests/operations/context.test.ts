@@ -22,7 +22,7 @@ it('refuses temporary credentials, inactive pages and unauthorized writes', asyn
   await expect(requireWebContext()).rejects.toThrow();
 });
 
-it('recusa sessão forjada antes de ler o Firestore e continua lendo papel e configurações a cada pedido', async () => {
+it('recusa sessão forjada com 401 e continua lendo papel e configurações a cada pedido', async () => {
   await expect(requireWebContext(new Request('http://localhost/api/operations/production-kanban', { headers: { cookie: 'brsteel_session=forjado.assinatura' } })))
     .rejects.toMatchObject({ status: 401 });
   await adminDb.collection('appSettings').doc('general').set({ inactivePages: ['/producao/quadro'] });
