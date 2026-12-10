@@ -140,6 +140,12 @@ describe('movimento repetido (chamado nº 6)', () => {
     expect(repeatedMove(naDobra, 'F-dobra', 'dobrador2')).toBe('taken');
     expect(repeatedMove({ ...naDobra, status: 'concluido', phaseId: null }, 'concluido', null)).toBe('repeat');
   });
+  it('no movimento repetido para Concluído, responde o líder da última OS do roteiro', () => {
+    const concluida = order({ status: 'concluido', phaseId: null },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'executada', 'dobrador1'), step('s3', 'F-check-dobra', 2, 'executada', 'lider')]);
+    expect(repeatedMoveError(concluida, 'concluido', lider, teams)).toBeNull();
+    expect(repeatedMoveError(concluida, 'concluido', dobrador, teams)).toMatch(/líder/);
+  });
   it('só o administrador ou o líder da fase de origem recebe a resposta do movimento repetido', () => {
     const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
       [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);

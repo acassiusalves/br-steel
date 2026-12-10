@@ -79,6 +79,13 @@ async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise
   };
 }
 
+/** Quem fez o último movimento desta OP para `target` (coluna de destino gravada no evento). */
+async function lastMoverOf(db: Queryable, orderId: string, target: string): Promise<string | null> {
+  const row = (await db.query(`select user_id from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move' and to_column = $2 order by created_at desc limit 1`, [orderId, target])).rows[0] as Row | undefined;
+  return row ? String(row.user_id) : null;
+}
+
 async function event(client: PoolClient, row: { orderId: string; stepId?: string | null; kind: 'move' | 'start' | 'finish' | 'loss' | 'pause' | 'resume' | 'close' | 'priority';
   from?: string | null; to?: string | null; workerId?: string | null; userId: string; payload?: object }) {
   await client.query(`insert into brsteel_pcp.production_order_events (order_id, step_id, kind, from_column, to_column, worker_id, user_id, payload)
@@ -207,7 +214,10 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           'select asks_badge from brsteel_pcp.production_phases where id = $1', [target])).rows[0]?.asks_badge);
         // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
         if (columnOf(order) === target) {
-          refuse(repeatedMoveError(order, target, people.kanbanActor, people.teams));
+          // Quem acabou de fazer este movimento pode repeti-lo, mesmo quando o roteiro aponta outro líder (OP importada
+          // do iApp com OS já executadas, fase pulada). A checagem continua antes de qualquer consulta ao crachá.
+          const denied = repeatedMoveError(order, target, people.kanbanActor, people.teams);
+          if (denied && await lastMoverOf(client, orderId, target) !== actor.userId) refuse(denied);
           const executorId = asksBadge ? String(workerByBadge(people.workers, badge).id) : null;
           const repeated = repeatedMove(order, target, executorId);
           if (repeated === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
