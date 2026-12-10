@@ -84,6 +84,8 @@ Em 13/09/2026 as sete devolviam o valor esperado no projeto antigo (`mlumbvxpaqf
 
 `support_tickets` cria o schema `brsteel_support`, dos chamados de erros e melhorias. Ele nasce no PostgreSQL e fica fora da carga e da reconciliação, mas entra no backup operacional. Foi aplicada em `mmewkphsrnttkzvpyddv` em 13/11/2026, numa transação, com `supabase db query --linked -f`; a consulta da tabela devolveu 1, com as três políticas (writer, reader, backup_reader) e o gatilho `tickets_touch`.
 
+`pcp_waiting_phase` (coluna de espera do Kanban, chamado nº 10) foi aplicada em `mmewkphsrnttkzvpyddv` em 10/12/2026, numa transação, com `supabase db query --linked -f`, antes do deploy do código que a usa. A verificação devolveu 2, a única fase com `waits` é a Check Q/Q Corte e nenhuma OS existente violava a regra nova `production_order_steps_timeline`.
+
 Ao acrescentar uma migration nova, acrescente também a linha correspondente nesta tabela. Uma verificação que não cobre o arquivo novo não é verificação.
 
 ## Provisionamento do ensaio do corte
