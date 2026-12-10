@@ -15,7 +15,8 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import * as svc from '@/services/production-kanban-service';
 import { formatMinutes } from '@/lib/pcp/business-time';
-import type { Board, BoardCard } from '@/server/persistence/pcp-kanban-contract';
+import type { Board, BoardCard, BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
+import { newerSnapshot } from './board-snapshot';
 
 const STEP_STYLE: Record<string, string> = {
   executada: 'bg-green-100 text-green-800 border-green-200 dark:bg-green-950 dark:text-green-200',
@@ -33,7 +34,7 @@ const opLabel = (card: { number: number; iappNumber: string | null }) => card.ia
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 
 function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
-  card: BoardCard; board: Board; busy: string | null; act: (key: string, run: () => Promise<void>, done: string) => void;
+  card: BoardCard; board: Board; busy: string | null; act: (key: string, run: () => Promise<BoardSnapshot>, done: string) => void;
   openFinish: (card: BoardCard) => void; openMove: (card: BoardCard) => void; openClose: (card: BoardCard) => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -186,7 +187,9 @@ export default function BoardClient() {
   // Quem entra pelo crachá opera o terminal compartilhado: troca de líder e saída por inatividade.
   const leaderTerminal = Boolean(user?.badge);
   const switchLeader = useLeaderSession(leaderTerminal);
-  const [board, setBoard] = React.useState<Board | null>(null);
+  const [snapshot, setSnapshot] = React.useState<BoardSnapshot | null>(null);
+  const board = snapshot?.board ?? null;
+  const apply = React.useCallback((next: BoardSnapshot) => setSnapshot(current => newerSnapshot(current, next)), []);
   const [error, setError] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState('');
@@ -196,11 +199,11 @@ export default function BoardClient() {
   const [badge, setBadge] = React.useState('');
   const [closing, setClosing] = React.useState<BoardCard | null>(null);
 
-  React.useEffect(() => subscribeOperation(svc.getBoard, b => { setBoard(b); setError(null); }, e => setError(e.message)), []);
+  React.useEffect(() => subscribeOperation(svc.getBoard, s => { apply(s); setError(null); }, e => setError(e.message)), [apply]);
 
-  const act = (key: string, run: () => Promise<void>, done: string) => {
+  const act = (key: string, run: () => Promise<BoardSnapshot>, done: string) => {
     setBusy(key);
-    run().then(() => toast({ title: done }))
+    run().then(next => { apply(next); toast({ title: done }); })
       .catch(e => toast({ variant: 'destructive', title: 'Não foi possível concluir', description: e instanceof Error ? e.message : undefined }))
       .finally(() => setBusy(null));
   };
@@ -209,19 +212,20 @@ export default function BoardClient() {
   const confirmMove = () => {
     if (!moving?.allowed.moveTo || !badge.trim()) return;
     const card = moving, target = moving.allowed.moveTo;
-    act(`move-${card.id}`, async () => { await svc.moveCard(card.id, target, badge.trim()); setMoving(null); }, 'Card movido e OS iniciada.');
+    act(`move-${card.id}`, async () => { const next = await svc.moveCard(card.id, target, badge.trim()); setMoving(null); return next; }, 'Card movido e OS iniciada.');
   };
   const confirmClose = () => {
     if (!closing) return;
     const card = closing;
-    act(`close-${card.id}`, async () => { await svc.closeOrder(card.id); setClosing(null); }, 'OP excluída.');
+    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id); setClosing(null); return next; }, 'OP excluída.');
   };
   const confirmFinish = () => {
     if (!finishing?.allowed.finishStepId) return;
     const card = finishing;
     act(`finish-${card.id}`, async () => {
-      await svc.finishStep(card.id, card.allowed.finishStepId!, { lossQuantity: Number(loss.quantity) || 0, lossReasonId: loss.reasonId || null, notes: loss.notes.trim() || null });
+      const next = await svc.finishStep(card.id, card.allowed.finishStepId!, { lossQuantity: Number(loss.quantity) || 0, lossReasonId: loss.reasonId || null, notes: loss.notes.trim() || null });
       setFinishing(null);
+      return next;
     }, 'OS finalizada.');
   };
 

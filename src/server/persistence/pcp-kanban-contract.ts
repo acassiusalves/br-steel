@@ -48,6 +48,9 @@ export type Board = {
   actorWorker: { id: string; name: string } | null;
 };
 
+/** Quadro com o instante da leitura no banco: a tela fica sempre com o mais novo (chamado nº 6). */
+export type BoardSnapshot = { board: Board; asOf: string };
+
 /** Quem está agindo: o usuário da sessão; o funcionário é encontrado pelo vínculo `workers.user_id`. */
 export type BoardActor = WriteActor & { isAdmin: boolean };
 export type FinishInput = { lossQuantity: number; lossReasonId: string | null; notes: string | null };

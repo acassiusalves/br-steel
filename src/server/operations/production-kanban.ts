@@ -25,6 +25,8 @@ const boardActor = (ctx: AccessContext): BoardActor => ({
  * é decidido pelas regras do quadro, a partir do funcionário vinculado ao usuário da sessão.
  */
 export function createKanbanOperations(repository: KanbanRepository) {
+  /** Depois da gravação, o quadro já atualizado: a tela não espera outra leitura nem mostra o botão antigo (chamado nº 6). */
+  const freshBoard = async (ctx: AccessContext, write: Promise<unknown>) => { await write; return repository.board(boardActor(ctx)); };
   return {
     async board(ctx: AccessContext) {
       requireOperation(ctx, 'producao:read', BOARD_PAGE);
@@ -33,32 +35,32 @@ export function createKanbanOperations(repository: KanbanRepository) {
     async move(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, target, badge: z.string().trim().max(50).nullable().default(null) }).strict().parse(input);
-      return repository.move(data.orderId, data.target, boardActor(ctx), data.badge);
+      return freshBoard(ctx, repository.move(data.orderId, data.target, boardActor(ctx), data.badge));
     },
     async start(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, workerId: uuid }).strict().parse(input);
-      return repository.start(data.orderId, data.stepId, data.workerId, boardActor(ctx));
+      return freshBoard(ctx, repository.start(data.orderId, data.stepId, data.workerId, boardActor(ctx)));
     },
     async finish(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, finish: finishSchema }).strict().parse(input);
-      return repository.finish(data.orderId, data.stepId, data.finish, boardActor(ctx));
+      return freshBoard(ctx, repository.finish(data.orderId, data.stepId, data.finish, boardActor(ctx)));
     },
     async pause(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, pause: z.boolean() }).strict().parse(input);
-      return data.pause ? repository.pause(data.orderId, data.stepId, boardActor(ctx)) : repository.resume(data.orderId, data.stepId, boardActor(ctx));
+      return freshBoard(ctx, data.pause ? repository.pause(data.orderId, data.stepId, boardActor(ctx)) : repository.resume(data.orderId, data.stepId, boardActor(ctx)));
     },
     async close(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid }).strict().parse(input);
-      return repository.close(data.orderId, boardActor(ctx));
+      return freshBoard(ctx, repository.close(data.orderId, boardActor(ctx)));
     },
     async priority(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, urgent: z.boolean() }).strict().parse(input);
-      return repository.setPriority(data.orderId, data.urgent, boardActor(ctx));
+      return freshBoard(ctx, repository.setPriority(data.orderId, data.urgent, boardActor(ctx)));
     },
   };
 }
