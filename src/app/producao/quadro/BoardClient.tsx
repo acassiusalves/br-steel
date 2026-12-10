@@ -226,7 +226,7 @@ export default function BoardClient() {
       const next = await svc.finishStep(card.id, card.allowed.finishStepId!, { lossQuantity: Number(loss.quantity) || 0, lossReasonId: loss.reasonId || null, notes: loss.notes.trim() || null });
       setFinishing(null);
       return next;
-    }, next => finishToast(next, card.id));
+    }, next => finishToast(next, card.id, card.column));
   };
 
   if (error && !board) return <DashboardLayout><div className="p-6 text-destructive">{error}</div></DashboardLayout>;
@@ -243,7 +243,7 @@ export default function BoardClient() {
             <h1 className="text-2xl font-semibold">Kanban de OPs</h1>
             <p className="text-sm text-muted-foreground">
               {board.actorWorker ? <>Você age como <strong>{board.actorWorker.name}</strong>.</> : 'Seu usuário não está vinculado a um funcionário: só administradores agem sem vínculo.'}
-              {' '}O card só passa de fase quando a OS terminou, e quem passa é o líder da fase. Nas colunas de operação, o card entra com o crachá de quem executa.
+              {' '}O card só passa de fase quando a OS terminou, e quem passa é o líder da fase. Nas colunas de operação, o card entra com o crachá de quem executa. Ao finalizar a última OS, a OP vai sozinha para Concluído.
             </p>
           </div>
           <div className="flex items-center gap-2">

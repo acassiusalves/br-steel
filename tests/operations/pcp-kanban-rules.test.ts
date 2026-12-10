@@ -173,6 +173,12 @@ describe('conclusão automática (chamado nº 8)', () => {
     expect(finishCompletesOrder(parte, 'c1')).toBe(true);
   });
 
+  it('não conclui OP que já saiu do quadro (concluída pelo iApp ou suspensa)', () => {
+    const steps = [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'executada', 'dobrador1'), step('s3', 'F-check-dobra', 2, 'em_execucao', null)];
+    expect(finishCompletesOrder(order({ status: 'concluido', phaseId: null }, steps), 's3')).toBe(false);
+    expect(finishCompletesOrder(order({ status: 'suspenso', phaseId: 'F-check-dobra' }, steps), 's3')).toBe(false);
+  });
+
   it('não conclui enquanto resta OS aberta ou em execução, mesmo em outra fase', () => {
     const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
       [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);

@@ -8,7 +8,8 @@ export function newerSnapshot(current: BoardSnapshot | null, next: BoardSnapshot
   return current && Date.parse(current.asOf) > Date.parse(next.asOf) ? current : next;
 }
 
-/** Aviso da finalização: diz quando a OP foi junto para Concluído (chamado nº 8). */
-export function finishToast(snapshot: BoardSnapshot, cardId: string): string {
-  return snapshot.board.cards.find(c => c.id === cardId)?.column === 'concluido' ? 'OS finalizada e OP concluída.' : 'OS finalizada.';
+/** Aviso da finalização: diz quando a OP foi junto para Concluído (chamado nº 8). `previousColumn` é a coluna do card antes de finalizar. */
+export function finishToast(snapshot: BoardSnapshot, cardId: string, previousColumn: string): string {
+  const now = snapshot.board.cards.find(c => c.id === cardId)?.column;
+  return previousColumn !== 'concluido' && now === 'concluido' ? 'OS finalizada e OP concluída.' : 'OS finalizada.';
 }

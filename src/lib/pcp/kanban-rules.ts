@@ -1,6 +1,7 @@
 /**
  * Regras do Kanban de OPs, sem acesso a banco. Seguem o que foi mostrado no iApp na reunião de
- * 10/11/2026: o card só avança quando a OS da fase terminou; só o líder da fase passa o card adiante
+ * 10/11/2026: o card só avança quando a OS da fase terminou; só o líder da fase passa o card adiante,
+ * exceto na última OS do roteiro: ao finalizá-la, a OP vai sozinha para Concluído (chamado nº 8)
  * (é a conferência de quantidade e qualidade); só quem iniciou a OS a finaliza.
  */
 
@@ -142,8 +143,10 @@ export function finishError(order: KanbanOrder, stepId: string, actor: KanbanAct
 /**
  * Finalizar `stepId` executa a última OS que faltava no roteiro: a OP vai para Concluído na mesma gravação, sem o
  * líder passar o card (chamado nº 8). Quem pode finalizar continua decidido por `finishError`.
+ * Só vale para OP que ainda está no quadro (`a_produzir` ou `produzindo`).
  */
 export function finishCompletesOrder(order: KanbanOrder, stepId: string): boolean {
+  if (order.status !== 'a_produzir' && order.status !== 'produzindo') return false;
   return order.steps.some(s => s.id === stepId) && order.steps.every(s => s.id === stepId || s.status === 'executada');
 }
 

@@ -25,11 +25,15 @@ describe('aviso da finalização (chamado nº 8)', () => {
     ({ board: { columns: [], cards: cards as BoardSnapshot['board']['cards'], lossReasons: [], actorWorker: null }, asOf: '2026-12-10T12:00:00.000Z' });
 
   it('avisa quando a OP foi junto para Concluído', () => {
-    expect(finishToast(snapWith([{ id: 'op-1', column: 'concluido' }]), 'op-1')).toBe('OS finalizada e OP concluída.');
+    expect(finishToast(snapWith([{ id: 'op-1', column: 'concluido' }]), 'op-1', 'fase-dobra')).toBe('OS finalizada e OP concluída.');
   });
 
   it('mantém o aviso de hoje quando a OP continua no quadro ou não veio no quadro', () => {
-    expect(finishToast(snapWith([{ id: 'op-1', column: 'fase-dobra' }]), 'op-1')).toBe('OS finalizada.');
-    expect(finishToast(snapWith([]), 'op-1')).toBe('OS finalizada.');
+    expect(finishToast(snapWith([{ id: 'op-1', column: 'fase-dobra' }]), 'op-1', 'fase-dobra')).toBe('OS finalizada.');
+    expect(finishToast(snapWith([]), 'op-1', 'fase-dobra')).toBe('OS finalizada.');
+  });
+
+  it('não anuncia conclusão de OP que já estava em Concluído', () => {
+    expect(finishToast(snapWith([{ id: 'op-1', column: 'concluido' }]), 'op-1', 'concluido')).toBe('OS finalizada.');
   });
 });

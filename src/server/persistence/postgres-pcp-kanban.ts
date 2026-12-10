@@ -122,7 +122,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
             select * from (select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
               (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
-              from brsteel_pcp.production_orders o where o.status = 'concluido' order by o.updated_at desc limit 50) done
+              from brsteel_pcp.production_orders o where o.status = 'concluido' order by o.updated_at desc, o.number desc limit 50) done
           ) cards order by number`)).rows as Row[];
         const ids = orders.map(o => o.id);
         const steps = (await client.query(`select t.id, t.order_id, t.operation_id, op.name as operation_name, op.phase_id, t.position, t.status,
