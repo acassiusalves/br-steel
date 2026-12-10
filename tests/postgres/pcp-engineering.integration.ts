@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { NATIVE_RUN_ID } from '@/server/migration/operational-snapshot';
 import { createPostgresEngineeringRepository } from '@/server/persistence/postgres-pcp-engineering';
 import { createEngineeringOperations } from '@/server/operations/engineering';
@@ -14,6 +14,21 @@ const pool = new Pool({ connectionString: url, max: 2 });
 // O repositório roda com o papel de gravação, como em produção.
 const writerPool = new Pool({ connectionString: url, max: 4, options: '-c role=brsteel_ops_writer' });
 const repo = createPostgresEngineeringRepository(writerPool);
+
+/** Conta as consultas que o repositório manda ao banco: cada uma é uma viagem de ida e volta (chamado nº 6). */
+function countingPool() {
+  let count = 0;
+  const pool = {
+    connect: async () => {
+      const client = await writerPool.connect();
+      return {
+        query: (...args: unknown[]) => { count++; return (client.query as (...a: unknown[]) => Promise<unknown>).apply(client, args); },
+        release: (error?: boolean | Error) => client.release(error),
+      } as unknown as PoolClient;
+    },
+  } as unknown as Pool;
+  return { pool, count: () => count };
+}
 const actor: WriteActor = { userId: 'admin', source: 'web', clientId: null, idempotencyKey: null };
 const ctx = (role: 'Administrador' | 'Operador'): AccessContext => ({
   actor: { userId: role, role, source: 'web' }, active: true, capabilities: ['producao:read', 'producao:write'],
@@ -270,11 +285,20 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   const outsider = { ...asLider, userId: 'ninguem' };
   const card = async () => (await kanban.board(asLider)).data.cards.find(c => c.id === orderId)!;
 
+  // Chamado nº 6: o banco fica longe da função, então ler o quadro e mover um card cabem em poucas consultas.
+  const counted = countingPool();
+  const countedKanban = createPostgresKanbanRepository(counted.pool);
+  const firstRead = await countedKanban.board(asLider);
+  assert.ok(counted.count() <= 8, `ler o quadro fez ${counted.count()} consultas`);
+  assert.ok(Date.parse(firstRead.asOf) > 0);
   let c = await card();
   assert.equal(c.column, 'a_produzir');
   assert.equal(c.allowed.moveTo, check.phaseId);
   await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
-  await kanban.move(orderId, check.phaseId, asLider);
+  const beforeMove = counted.count();
+  await countedKanban.move(orderId, check.phaseId, asLider);
+  assert.ok(counted.count() - beforeMove <= 9, `mover fez ${counted.count() - beforeMove} consultas`);
+  assert.ok(Date.parse((await kanban.board(asLider)).asOf) >= Date.parse(firstRead.asOf));
   // Chamado nº 6: o segundo clique no mesmo card não é erro e não grava nada (a lista de eventos no fim confere).
   await kanban.move(orderId, check.phaseId, asLider);
   await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);

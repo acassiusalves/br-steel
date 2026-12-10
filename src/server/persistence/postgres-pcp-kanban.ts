@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
   DONE, TODO, closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError,
-  type KanbanActor, type KanbanOrder, type KanbanTeam,
+  type KanbanActor, type KanbanOrder, type KanbanTeam, type StepStatus,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
 import { businessMinutes, type WorkPeriod } from '@/lib/pcp/business-time';
@@ -31,40 +31,51 @@ function workerByBadge(workers: Row[], badge: string | null | undefined): Row {
 
 const iso = (value: unknown) => (value ? (value as Date).toISOString() : null);
 
-/** Tudo o que as regras precisam saber sobre equipes, funcionários e o usuário logado. */
+/** Tudo o que as regras precisam saber sobre equipes, funcionários e o usuário logado, numa consulta só (chamado nº 6). */
 async function loadPeople(db: Queryable, actor: BoardActor) {
-  const workers = (await db.query('select id, name, badge, active, user_id from brsteel_pcp.workers')).rows as Row[];
-  const members = (await db.query('select team_id, worker_id from brsteel_pcp.work_team_members')).rows as Row[];
-  const teamOps = (await db.query('select team_id, operation_id from brsteel_pcp.work_team_operations')).rows as Row[];
-  const teams: KanbanTeam[] = ((await db.query("select id, leader_id from brsteel_pcp.work_teams where status = 'aberto'")).rows as Row[])
-    .map(t => ({ leaderId: (t.leader_id as string) ?? null,
-      memberIds: members.filter(m => m.team_id === t.id).map(m => String(m.worker_id)),
-      operationIds: teamOps.filter(o => o.team_id === t.id).map(o => String(o.operation_id)) }));
+  const row = (await db.query(`select
+      coalesce((select json_agg(json_build_object('id', w.id, 'name', w.name, 'badge', w.badge, 'active', w.active, 'user_id', w.user_id))
+        from brsteel_pcp.workers w), '[]') workers,
+      coalesce((select json_agg(json_build_object('leader_id', t.leader_id,
+          'member_ids', coalesce((select json_agg(m.worker_id) from brsteel_pcp.work_team_members m where m.team_id = t.id), '[]'),
+          'operation_ids', coalesce((select json_agg(o.operation_id) from brsteel_pcp.work_team_operations o where o.team_id = t.id), '[]')))
+        from brsteel_pcp.work_teams t where t.status = 'aberto'), '[]') teams,
+      coalesce((select json_agg(json_build_object('worker_id', x.worker_id, 'operation_id', x.operation_id))
+        from brsteel_pcp.worker_operations x), '[]') worker_ops`)).rows[0] as {
+    workers: Row[]; teams: { leader_id: string | null; member_ids: string[]; operation_ids: string[] }[];
+    worker_ops: { worker_id: string; operation_id: string }[];
+  };
+  const workers = row.workers;
+  const teams: KanbanTeam[] = row.teams.map(t => ({
+    leaderId: t.leader_id ?? null, memberIds: t.member_ids.map(String), operationIds: t.operation_ids.map(String) }));
   const workerOps = new Map<string, string[]>();
-  for (const r of (await db.query('select worker_id, operation_id from brsteel_pcp.worker_operations')).rows as Row[]) {
-    workerOps.set(String(r.worker_id), [...(workerOps.get(String(r.worker_id)) ?? []), String(r.operation_id)]);
-  }
+  for (const r of row.worker_ops) workerOps.set(String(r.worker_id), [...(workerOps.get(String(r.worker_id)) ?? []), String(r.operation_id)]);
   const me = workers.find(w => w.user_id === actor.userId && w.active);
   const kanbanActor: KanbanActor = { isAdmin: actor.isAdmin, workerId: me ? String(me.id) : null };
   return { workers, teams, workerOps, kanbanActor, me };
 }
 
-/** Lê a OP com suas OS no formato das regras. `lock` trava a OP para a gravação. */
+type OrderStepRow = { id: string; operation_id: string; phase_id: string; position: number; status: StepStatus;
+  worker_id: string | null; predecessor_step_id: string | null; paused: boolean };
+
+/** Lê a OP com suas OS no formato das regras, numa consulta só. `lock` trava a OP para a gravação. */
 async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string }> {
-  const order = (await db.query(`select id, status, phase_id, quantity,
-      (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
-    from brsteel_pcp.production_orders o where id = $1${lock ? ' for update' : ''}`, [orderId])).rows[0] as Row | undefined;
+  const order = (await db.query(`select o.status, o.phase_id, o.quantity,
+      (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total,
+      coalesce((select json_agg(json_build_object('id', t.id, 'operation_id', t.operation_id, 'phase_id', op.phase_id, 'position', t.position,
+          'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id,
+          'paused', exists (select 1 from brsteel_pcp.production_order_step_pauses p where p.step_id = t.id and p.resumed_at is null))
+          order by t.position)
+        from brsteel_pcp.production_order_steps t join brsteel_pcp.production_operations op on op.id = t.operation_id
+        where t.order_id = o.id), '[]') steps
+    from brsteel_pcp.production_orders o where o.id = $1${lock ? ' for update' : ''}`, [orderId])).rows[0] as Row | undefined;
   if (!order) throw new OperationError('NOT_FOUND', 'OP não encontrada.', 404);
-  const steps = (await db.query(`select t.id, t.operation_id, op.phase_id, t.position, t.status, t.worker_id, t.predecessor_step_id,
-      exists (select 1 from brsteel_pcp.production_order_step_pauses p where p.step_id = t.id and p.resumed_at is null) paused
-    from brsteel_pcp.production_order_steps t join brsteel_pcp.production_operations op on op.id = t.operation_id
-    where t.order_id = $1 order by t.position`, [orderId])).rows as Row[];
   return {
     id: orderId, status: order.status as KanbanOrder['status'], phaseId: (order.phase_id as string) ?? null,
     quantity: Number(order.quantity), lossTotal: Number(order.loss_total),
-    steps: steps.map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id), position: Number(s.position),
-      status: s.status as KanbanOrder['steps'][number]['status'], workerId: (s.worker_id as string) ?? null,
-      predecessorId: (s.predecessor_step_id as string) ?? null, paused: Boolean(s.paused) })),
+    steps: (order.steps as OrderStepRow[]).map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id),
+      position: Number(s.position), status: s.status, workerId: s.worker_id ?? null, predecessorId: s.predecessor_step_id ?? null,
+      paused: Boolean(s.paused) })),
   };
 }
 
@@ -81,8 +92,19 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       const client = await pool.connect();
       try {
         await client.query('begin isolation level repeatable read read only');
-        const phases = (await client.query(`select p.id, p.name, p.asks_badge from brsteel_pcp.production_phases p
-          join brsteel_pcp.production_lines l on l.id = p.line_id where l.active order by l.name, p.position`)).rows as Row[];
+        // Cadastros que o quadro usa, numa consulta só: cada consulta é uma viagem ao banco (chamado nº 6).
+        const ref = (await client.query(`select transaction_timestamp() as_of,
+            coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'asks_badge', p.asks_badge) order by l.name, p.position)
+              from brsteel_pcp.production_phases p join brsteel_pcp.production_lines l on l.id = p.line_id where l.active), '[]') phases,
+            coalesce((select json_agg(json_build_object('id', r.id, 'name', r.name) order by r.name)
+              from brsteel_pcp.loss_reasons r where r.active), '[]') reasons,
+            coalesce((select json_agg(json_build_object('weekday', w.weekday, 'starts_at', w.starts_at, 'ends_at', w.ends_at))
+              from brsteel_pcp.work_periods w), '[]') periods,
+            coalesce((select json_agg(h.day::text) from brsteel_pcp.holidays h), '[]') holidays`)).rows[0] as {
+          as_of: Date; phases: { id: string; name: string; asks_badge: boolean }[]; reasons: { id: string; name: string }[];
+          periods: { weekday: number; starts_at: string; ends_at: string }[]; holidays: string[];
+        };
+        const phases = ref.phases;
         // Quadro do dia a dia: o que está em produção e os últimos concluídos.
         const orders = (await client.query(`select * from (
             select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
@@ -105,10 +127,10 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           where l.order_id = any($1) order by l.created_at`, [ids])).rows as Row[];
         const pauses = (await client.query(`select step_id, paused_at, resumed_at from brsteel_pcp.production_order_step_pauses
           where order_id = any($1) order by paused_at`, [ids])).rows as Row[];
-        const reasons = (await client.query('select id, name from brsteel_pcp.loss_reasons where active order by name')).rows as Row[];
-        const periods: WorkPeriod[] = ((await client.query('select weekday, starts_at, ends_at from brsteel_pcp.work_periods')).rows as Row[])
+        const reasons = ref.reasons;
+        const periods: WorkPeriod[] = ref.periods
           .map(p => ({ weekday: Number(p.weekday), startsAt: String(p.starts_at).slice(0, 5), endsAt: String(p.ends_at).slice(0, 5) }));
-        const holidays = new Set(((await client.query('select day::text as day from brsteel_pcp.holidays')).rows as Row[]).map(h => String(h.day)));
+        const holidays = new Set(ref.holidays.map(String));
         const people = await loadPeople(client, actor);
         await client.query('commit');
 
@@ -167,7 +189,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           cards: cards.sort(queueOrder), lossReasons: reasons.map(r => ({ id: String(r.id), name: String(r.name) })),
           actorWorker: people.me ? { id: String(people.me.id), name: String(people.me.name) } : null,
         };
-        return result(board, 'postgres');
+        // `asOf` é o instante da leitura no banco: a tela compara leituras e gravações pelo mesmo relógio (chamado nº 6).
+        return result(board, 'postgres', [], null, ref.as_of.toISOString());
       } catch (error) {
         await client.query('rollback').catch(() => undefined);
         throw error;
