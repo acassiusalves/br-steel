@@ -59,6 +59,7 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
           {card.parentNumber !== null && <span>parte da OP {String(card.parentNumber).padStart(7, '0')}</span>}
         </div>
       )}
+      {card.parts && <div className="text-xs text-muted-foreground">Partes: {card.parts.concluded} de {card.parts.total} concluídas</div>}
       <div className="font-medium leading-snug" title={card.description ?? card.sku}>{card.description ?? card.sku}</div>
       <div className="font-mono text-xs text-muted-foreground">{card.sku}</div>
       <div className="text-xs">
@@ -119,7 +120,7 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
       )}
       {card.allowed.close && (
         <Button size="sm" variant="ghost" className="h-7 w-full text-xs text-destructive hover:text-destructive" disabled={busy !== null} onClick={() => openClose(card)}>
-          <Trash2 className="mr-1 h-3 w-3" />Excluir OP
+          <Trash2 className="mr-1 h-3 w-3" />Encerrar OP
         </Button>
       )}
 
@@ -217,9 +218,9 @@ export default function BoardClient() {
   };
   const openClose = (card: BoardCard) => { setCloseReason(''); setClosing(card); };
   const confirmClose = () => {
-    if (!closing) return;
-    const card = closing;
-    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id, closeReason.trim()); setClosing(null); return next; }, 'OP excluída.');
+    if (!closing || closeReason.trim().length < 3) return;
+    const card = closing, reason = closeReason.trim();
+    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id, reason); setClosing(null); return next; }, 'OP encerrada.');
   };
   const confirmFinish = () => {
     if (!finishing?.allowed.finishStepId) return;
@@ -313,14 +314,16 @@ export default function BoardClient() {
 
       <Dialog open={closing !== null} onOpenChange={o => !o && setClosing(null)}>
         <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>Excluir a OP {closing ? opLabel(closing) : ''}?</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Encerrar a OP {closing ? opLabel(closing) : ''}?</DialogTitle></DialogHeader>
           <p className="text-sm text-muted-foreground">
             {closing?.description ?? closing?.sku} · {closing ? fmt(closing.quantity) : ''} un. A OP sai do quadro e não conta mais em nenhum relatório
-            nem no "Em OP" do gerador. As OPs das partes para o corte, se houver, saem junto. Fica registrada como encerrada.
+            nem no &quot;Em OP&quot; do gerador. As partes ainda abertas saem junto; as já concluídas ficam como estão. Fica registrada como encerrada, com o motivo.
           </p>
+          <div className="space-y-1"><Label htmlFor="close-reason">Motivo (obrigatório)</Label>
+            <Textarea id="close-reason" rows={2} value={closeReason} onChange={e => setCloseReason(e.target.value)} /></div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setClosing(null)}>Cancelar</Button>
-            <Button variant="destructive" onClick={confirmClose} disabled={busy !== null}>{busy?.startsWith('close') && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Excluir OP</Button>
+            <Button variant="destructive" onClick={confirmClose} disabled={busy !== null || closeReason.trim().length < 3}>{busy?.startsWith('close') && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Encerrar OP</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
