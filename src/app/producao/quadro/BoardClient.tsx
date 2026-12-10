@@ -24,6 +24,8 @@ const STEP_STYLE: Record<string, string> = {
   aberto: 'bg-muted text-muted-foreground border-transparent',
 };
 const STEP_LABEL: Record<string, string> = { executada: 'executada', em_execucao: 'em execução', aberto: 'aberta' };
+/** Etiqueta da OS: a de espera em execução aparece como "aguardando" (chamado nº 10). */
+const stepLabel = (s: { status: string; waiting: boolean }) => (s.waiting && s.status === 'em_execucao' ? 'aguardando' : STEP_LABEL[s.status]);
 const fmt = (n: number) => n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
 /** Marca do iApp no lugar do nome: indica a OP ou a OS que veio de lá. */
 const IappLogo = ({ className = '' }: { className?: string }) => (
@@ -68,10 +70,12 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
       </div>
       {running && <div className="text-xs text-amber-700 dark:text-amber-300">{running.imported
         ? <>{running.operationName}: em execução, iniciada no <IappLogo /></>
-        : <>{running.operationName}: {running.workerName} desde {time(running.startedAt)} · {formatMinutes(running.runMinutes)} úteis</>}</div>}
+        : running.waiting
+          ? <>{running.operationName}: aguardando desde {time(running.startedAt)} · {formatMinutes(running.waitMinutes)} úteis</>
+          : <>{running.operationName}: {running.workerName} desde {time(running.startedAt)} · {formatMinutes(running.runMinutes)} úteis</>}</div>}
       {running?.pausedSince && <div className="rounded bg-muted px-2 py-1 text-xs font-medium">Pausada desde {time(running.pausedSince)}</div>}
       <div className="flex flex-wrap gap-1">
-        {card.steps.map(s => <span key={s.id} title={`${s.operationName}: ${STEP_LABEL[s.status]}`} className={`rounded border px-1.5 py-0.5 text-[10px] ${STEP_STYLE[s.status]}`}>{s.operationName}</span>)}
+        {card.steps.map(s => <span key={s.id} title={`${s.operationName}: ${stepLabel(s)}`} className={`rounded border px-1.5 py-0.5 text-[10px] ${STEP_STYLE[s.status]}`}>{s.operationName}</span>)}
       </div>
 
       {start && (
@@ -131,7 +135,7 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
         <div className="space-y-1 border-t pt-2 text-xs">
           {card.steps.map(s => (
             <div key={s.id}>
-              <span className="font-medium">{s.position + 1}. {s.operationName}</span> · {STEP_LABEL[s.status]}
+              <span className="font-medium">{s.position + 1}. {s.operationName}</span> · {stepLabel(s)}
               {s.workerName && <> · {s.workerName}</>}
               {s.imported && !s.workerName && <> · no <IappLogo /></>}
               {s.startedAt && <> · {time(s.startedAt)}{s.finishedAt && <> → {time(s.finishedAt)}</>}</>}
