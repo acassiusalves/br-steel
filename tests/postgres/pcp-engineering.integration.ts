@@ -384,7 +384,7 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   assert.deepEqual(c.steps.map(s => [s.waitMinutes, s.runMinutes, s.pausedMinutes]), [[null, 259, 0], [37, 55, 20]]);
   assert.deepEqual(c.totals, { runMinutes: 314, waitMinutes: 57 });
 
-  // Excluir: só o administrador, só em "A produzir"; a OP vira "encerrado" e sai do quadro.
+  // Encerrar: só o administrador, só OP no quadro; a OP vira "encerrado" e sai do quadro (chamado nº 9).
   const extra = (await createPostgresProductionOrderRepository(writerPool).createBatch({ kind: 'semanal', factor: 1.5, from: '2026-08-01', to: '2026-11-12',
     items: [{ sku: 'SKU-K', sheetId, quantity: 4, description: 'Produto K' }] }, actor)).data;
   const extraId = (await pool.query('select id from brsteel_pcp.production_orders where batch_id = $1', [extra.batchId])).rows[0].id as string;
@@ -393,7 +393,7 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   assert.equal((await kanban.board(asLider)).data.cards.find(x => x.id === extraId)!.allowed.close, false);
   assert.equal((await kanban.board(asAdmin)).data.cards.find(x => x.id === extraId)!.allowed.close, true);
   await assert.rejects(kanban.close(extraId, asLider), /administrador/);
-  await assert.rejects(kanban.close(orderId, asAdmin), /A produzir/);
+  await assert.rejects(kanban.close(orderId, asAdmin), /no quadro/);
   await kanban.close(extraId, asAdmin);
   assert.equal((await pool.query('select status from brsteel_pcp.production_orders where id = $1', [extraId])).rows[0].status, 'encerrado');
   assert.equal((await kanban.board(asAdmin)).data.cards.some(x => x.id === extraId), false);

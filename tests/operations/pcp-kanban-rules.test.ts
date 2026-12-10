@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, currentQuantity, finishCompletesOrder, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -99,12 +99,34 @@ describe('pausa da OS', () => {
   });
 });
 
-describe('excluir OP', () => {
-  it('só o administrador, só em "A produzir" e antes de qualquer OS começar', () => {
+describe('encerrar OP (chamado nº 9)', () => {
+  it('só o administrador, em qualquer coluna do quadro, mesmo com OS iniciada', () => {
     expect(closeError(order(), admin)).toBeNull();
+    expect(closeError(order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]), admin)).toBeNull();
     expect(closeError(order(), lider)).toMatch(/administrador/);
-    expect(closeError(order({ status: 'produzindo', phaseId: 'F-check-corte' }), admin)).toMatch(/A produzir/);
-    expect(closeError(order({}, [step('s1', 'F-check-corte', 0, 'em_execucao', 'lider'), step('s2', 'F-dobra', 1)]), admin)).toMatch(/iniciada/);
+    expect(closeError(order({ status: 'concluido', phaseId: null }), admin)).toMatch(/no quadro/);
+    expect(closeError(order({ status: 'encerrado' }), admin)).toMatch(/no quadro/);
+  });
+});
+
+describe('OP-mãe de corte (chamado nº 9)', () => {
+  const mae = (parts: { total: number; open: number; concluded: number }) => order({ kind: 'corte', parts });
+  it('reconhece só a OP de corte que tem partes', () => {
+    expect(isCorteMother(mae({ total: 3, open: 1, concluded: 2 }))).toBe(true);
+    expect(isCorteMother(order({ kind: 'corte', parts: { total: 0, open: 0, concluded: 0 } }))).toBe(false);
+    expect(isCorteMother(order({ kind: 'semanal', parts: { total: 2, open: 2, concluded: 0 } }))).toBe(false);
+    expect(isCorteMother(order())).toBe(false);
+  });
+  it('conclui sem parte aberta e com ao menos uma parte concluída', () => {
+    expect(corteMotherCompletes({ total: 3, open: 0, concluded: 2 })).toBe(true);
+    expect(corteMotherCompletes({ total: 3, open: 1, concluded: 2 })).toBe(false);
+    expect(corteMotherCompletes({ total: 2, open: 0, concluded: 0 })).toBe(false);
+    expect(corteMotherCompletes({ total: 0, open: 0, concluded: 0 })).toBe(false);
+  });
+  it('ninguém passa a OP-mãe de corte para a próxima coluna', () => {
+    expect(moveError(mae({ total: 2, open: 1, concluded: 1 }), 'F-check-corte', admin, teams)).toMatch(/OP-mãe de corte/);
+    expect(moveError(mae({ total: 2, open: 1, concluded: 1 }), 'F-check-corte', lider, teams)).toMatch(/OP-mãe de corte/);
   });
 });
 

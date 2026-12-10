@@ -1,8 +1,9 @@
 /**
  * Regras do Kanban de OPs, sem acesso a banco. Seguem o que foi mostrado no iApp na reunião de
- * 10/11/2026: o card só avança quando a OS da fase terminou; só o líder da fase passa o card adiante,
- * exceto na última OS do roteiro: ao finalizá-la, a OP vai sozinha para Concluído (chamado nº 8)
- * (é a conferência de quantidade e qualidade); só quem iniciou a OS a finaliza.
+ * 10/11/2026: o card só avança quando a OS da fase terminou; só o líder da fase passa o card adiante
+ * (é a conferência de quantidade e qualidade); só quem iniciou a OS a finaliza. Exceções: ao finalizar a
+ * última OS do roteiro, a OP vai sozinha para Concluído (chamado nº 8); a OP-mãe de corte não anda pelo
+ * quadro e conclui quando as partes terminam (chamado nº 9).
  */
 
 export type StepStatus = 'aberto' | 'em_execucao' | 'executada';
@@ -15,7 +16,12 @@ export type KanbanStep = {
 export type KanbanOrder = {
   status: 'a_produzir' | 'produzindo' | 'concluido' | 'suspenso' | 'encerrado';
   phaseId: string | null; quantity: number; lossTotal: number; steps: KanbanStep[];
+  /** Tipo da OP e contagem das partes para o corte (chamado nº 9). Em OP sem partes, `total` é 0. */
+  kind?: 'semanal' | 'corte';
+  parts?: PartsCount;
 };
+/** Partes de uma OP. Abertas são as que ainda estão em "A produzir", em produção ou suspensas. */
+export type PartsCount = { total: number; open: number; concluded: number };
 export type KanbanTeam = { leaderId: string | null; memberIds: string[]; operationIds: string[] };
 /** O usuário logado: administrador age como gestão; os demais agem pelo funcionário vinculado. */
 export type KanbanActor = { isAdmin: boolean; workerId: string | null };
@@ -65,7 +71,18 @@ const leadsOperation = (actor: KanbanActor, teams: readonly KanbanTeam[], operat
 const leadsWorker = (actor: KanbanActor, teams: readonly KanbanTeam[], operationId: string, workerId: string) =>
   actor.workerId !== null && teams.some(t => t.leaderId === actor.workerId && t.operationIds.includes(operationId) && t.memberIds.includes(workerId));
 
+/** OP-mãe de corte: o pulmão de peças cortadas. Só as partes passam pelo Corte; a mãe não anda pelo quadro (chamado nº 9). */
+export function isCorteMother(order: KanbanOrder): boolean {
+  return order.kind === 'corte' && (order.parts?.total ?? 0) > 0;
+}
+
+/** A OP-mãe de corte conclui quando não sobra parte aberta e ao menos uma parte foi concluída (chamado nº 9). */
+export function corteMotherCompletes(parts: PartsCount): boolean {
+  return parts.total > 0 && parts.open === 0 && parts.concluded > 0;
+}
+
 export function moveError(order: KanbanOrder, target: string, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
+  if (isCorteMother(order)) return 'A OP-mãe de corte vai sozinha para Concluído quando as partes terminam.';
   const next = nextColumn(order);
   if (next === null) {
     const current = currentStep(order);
@@ -169,11 +186,10 @@ export function pauseError(order: KanbanOrder, stepId: string, pause: boolean, a
   return holdsStep(actor, teams, step) ? null : `Só quem iniciou a OS, ou o líder dele, pode ${pause ? 'pausá-la' : 'retomá-la'}.`;
 }
 
-/** Excluir (encerrar) a OP: só o administrador, só em "A produzir" e antes de qualquer OS começar. */
+/** Encerrar a OP: só o administrador, em qualquer coluna do quadro, mesmo com OS iniciada (chamado nº 9). */
 export function closeError(order: KanbanOrder, actor: KanbanActor): string | null {
-  if (!actor.isAdmin) return 'Só o administrador exclui OP.';
-  if (order.status !== 'a_produzir' || order.phaseId) return 'Só dá para excluir OP que está em "A produzir".';
-  if (order.steps.some(s => s.status !== 'aberto')) return 'Esta OP já tem OS iniciada e não pode ser excluída.';
+  if (!actor.isAdmin) return 'Só o administrador encerra OP.';
+  if (order.status !== 'a_produzir' && order.status !== 'produzindo') return 'Só dá para encerrar OP que está no quadro.';
   return null;
 }
 
