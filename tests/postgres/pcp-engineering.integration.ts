@@ -318,6 +318,8 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   await assert.rejects(kanban.finish(orderId, checkStep, { lossQuantity: 1, lossReasonId: null, notes: null }, asLider), /motivo/);
   await kanban.finish(orderId, checkStep, { lossQuantity: 1, lossReasonId: reason, notes: 'Uma peça veio amassada do corte' }, asLider);
   c = await card();
+  // Chamado nº 8: ainda há OS no roteiro, então a OP continua na fase.
+  assert.equal(c.column, check.phaseId);
   assert.equal(c.currentQuantity, 9);
   assert.deepEqual(c.losses.map(l => l.reason), ['Peça amassada']);
 
@@ -349,9 +351,14 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   await kanban.pause(orderId, dobraStep, asLider);
   await kanban.finish(orderId, dobraStep, { lossQuantity: 0, lossReasonId: null, notes: null }, asLider);
   assert.equal(Number((await pool.query('select count(*) from brsteel_pcp.production_order_step_pauses where step_id = $1 and resumed_at is null', [dobraStep])).rows[0].count), 0);
+  // Chamado nº 8: era a última OS do roteiro, então a OP já foi para Concluído, sem o líder passar o card.
   c = await card();
-  assert.equal(c.allowed.moveTo, 'concluido');
-  // Chamado nº 6: dois cliques ao mesmo tempo. A segunda transação espera a trava da OP, repete e encontra o card já movido.
+  assert.equal(c.column, 'concluido');
+  assert.equal(c.allowed.moveTo, null);
+  const autoMove = (await pool.query(`select payload from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move' order by created_at desc limit 1`, [orderId])).rows[0];
+  assert.deepEqual(autoMove.payload, { automatic: true });
+  // Chamado nº 6: "Passar para Concluído" em dois cliques ao mesmo tempo, numa tela desatualizada, não dá erro nem grava nada.
   await Promise.all([kanban.move(orderId, 'concluido', asLider), kanban.move(orderId, 'concluido', asLider)]);
   c = await card();
   assert.equal(c.column, 'concluido');

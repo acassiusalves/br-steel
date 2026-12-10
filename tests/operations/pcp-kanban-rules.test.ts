@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, currentQuantity, finishCompletesOrder, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -160,5 +160,23 @@ describe('movimento repetido (chamado nº 6)', () => {
     const parado = order({ status: 'produzindo', phaseId: 'F-dobra' },
       [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1), step('s3', 'F-check-dobra', 2)]);
     expect(repeatedMove(parado, 'F-dobra', 'dobrador1')).toBe('idle');
+  });
+});
+
+describe('conclusão automática (chamado nº 8)', () => {
+  it('a OP conclui quando a OS finalizada é a última que faltava no roteiro', () => {
+    const naUltima = order({ status: 'produzindo', phaseId: 'F-check-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'executada', 'dobrador1'), step('s3', 'F-check-dobra', 2, 'em_execucao', 'lider')]);
+    expect(finishCompletesOrder(naUltima, 's3')).toBe(true);
+    // Parte de OP: uma OS só, no Corte.
+    const parte = order({ status: 'produzindo', phaseId: 'F-corte' }, [step('c1', 'F-corte', 0, 'em_execucao', 'cortador')]);
+    expect(finishCompletesOrder(parte, 'c1')).toBe(true);
+  });
+
+  it('não conclui enquanto resta OS aberta ou em execução, mesmo em outra fase', () => {
+    const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
+    expect(finishCompletesOrder(naDobra, 's2')).toBe(false);
+    expect(finishCompletesOrder(naDobra, 'nao-existe')).toBe(false);
   });
 });

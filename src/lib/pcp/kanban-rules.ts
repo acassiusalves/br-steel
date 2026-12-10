@@ -139,6 +139,14 @@ export function finishError(order: KanbanOrder, stepId: string, actor: KanbanAct
   return holdsStep(actor, teams, step) ? null : 'Só quem iniciou a OS, ou o líder dele, pode finalizá-la.';
 }
 
+/**
+ * Finalizar `stepId` executa a última OS que faltava no roteiro: a OP vai para Concluído na mesma gravação, sem o
+ * líder passar o card (chamado nº 8). Quem pode finalizar continua decidido por `finishError`.
+ */
+export function finishCompletesOrder(order: KanbanOrder, stepId: string): boolean {
+  return order.steps.some(s => s.id === stepId) && order.steps.every(s => s.id === stepId || s.status === 'executada');
+}
+
 /** A OS fica com quem a iniciou: age nela ele mesmo, o líder dele na operação ou o administrador. */
 function holdsStep(actor: KanbanActor, teams: readonly KanbanTeam[], step: KanbanStep): boolean {
   // `workerId` nulo dos dois lados (usuário sem funcionário e OS vinda do iApp) não é a mesma pessoa.
