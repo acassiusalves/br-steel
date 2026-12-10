@@ -277,6 +277,7 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   await kanban.move(orderId, check.phaseId, asLider);
   // Chamado nº 6: o segundo clique no mesmo card não é erro e não grava nada (a lista de eventos no fim confere).
   await kanban.move(orderId, check.phaseId, asLider);
+  await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
   c = await card();
   assert.equal(c.column, check.phaseId);
   const checkStep = c.allowed.start!.stepId;
@@ -300,6 +301,7 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   await kanban.move(orderId, dobrar.phaseId, asLider, ' k-02 ');
   await kanban.move(orderId, dobrar.phaseId, asLider, 'K-02');
   await assert.rejects(kanban.move(orderId, dobrar.phaseId, asLider, 'K-01'), /outra pessoa/);
+  await assert.rejects(kanban.move(orderId, dobrar.phaseId, outsider, 'K-99'), /líder/);
   c = await card();
   const dobraStep = c.steps[1].id;
   assert.deepEqual([c.column, c.steps[1].status, c.steps[1].workerName], [dobrar.phaseId, 'em_execucao', 'Dobrador K']);

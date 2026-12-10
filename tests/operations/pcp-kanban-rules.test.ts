@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -139,5 +139,20 @@ describe('movimento repetido (chamado nº 6)', () => {
     expect(repeatedMove(naDobra, 'F-dobra', 'dobrador1')).toBe('repeat');
     expect(repeatedMove(naDobra, 'F-dobra', 'dobrador2')).toBe('taken');
     expect(repeatedMove({ ...naDobra, status: 'concluido', phaseId: null }, 'concluido', null)).toBe('repeat');
+  });
+  it('só o administrador ou o líder da fase de origem recebe a resposta do movimento repetido', () => {
+    const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
+    expect(repeatedMoveError(naDobra, 'F-dobra', lider, teams)).toBeNull();
+    expect(repeatedMoveError(naDobra, 'F-dobra', admin, teams)).toBeNull();
+    expect(repeatedMoveError(naDobra, 'F-dobra', dobrador, teams)).toMatch(/líder/);
+    const naCheck = order({ status: 'produzindo', phaseId: 'F-check-corte' });
+    expect(repeatedMoveError(naCheck, 'F-check-corte', lider, teams)).toBeNull();
+    expect(repeatedMoveError(naCheck, 'F-check-corte', dobrador, teams)).toMatch(/líder/);
+  });
+  it('card na coluna sem OS iniciada não é repetição', () => {
+    const parado = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1), step('s3', 'F-check-dobra', 2)]);
+    expect(repeatedMove(parado, 'F-dobra', 'dobrador1')).toBe('idle');
   });
 });

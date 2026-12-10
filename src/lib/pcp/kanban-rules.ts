@@ -83,12 +83,32 @@ export function moveError(order: KanbanOrder, target: string, actor: KanbanActor
 /**
  * Pedido para pôr o card na coluna em que ele já está: clique repetido ou tela desatualizada (chamado nº 6).
  * 'repeat': é o mesmo movimento e não há o que gravar. 'taken': o card entrou na coluna com outra pessoa.
+ * 'idle': o card está na coluna sem OS iniciada.
  */
-export function repeatedMove(order: KanbanOrder, target: string, executorId: string | null): 'repeat' | 'taken' | null {
+export function repeatedMove(order: KanbanOrder, target: string, executorId: string | null): 'repeat' | 'taken' | 'idle' | null {
   if (columnOf(order) !== target) return null;
   if (executorId === null) return 'repeat';
   const started = byPosition(order.steps).find(s => s.phaseId === target && s.status !== 'aberto');
-  return started?.workerId === executorId ? 'repeat' : 'taken';
+  if (!started) return 'idle';
+  return started.workerId === executorId ? 'repeat' : 'taken';
+}
+
+/** Quem passa o card para `target`: o líder da fase de onde ele sai; saindo de "A produzir", o líder da fase de destino. */
+function moveReference(order: KanbanOrder, target: string): KanbanStep | null {
+  const steps = byPosition(order.steps);
+  if (target === DONE) return steps.at(-1) ?? null;
+  const first = steps.findIndex(s => s.phaseId === target);
+  return first < 0 ? null : steps[Math.max(0, first - 1)];
+}
+
+/**
+ * Mesmo no movimento repetido, só quem poderia ter feito o movimento recebe a resposta: o administrador ou o líder da
+ * fase de origem. A checagem vem antes de olhar o crachá, para ninguém sondar crachás por aqui.
+ */
+export function repeatedMoveError(order: KanbanOrder, target: string, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
+  if (actor.isAdmin) return null;
+  const reference = moveReference(order, target);
+  return reference && leadsOperation(actor, teams, reference.operationId) ? null : 'Só o líder da equipe desta fase pode passar o card adiante.';
 }
 
 /**

@@ -2,7 +2,7 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, startError,
+  DONE, TODO, closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError,
   type KanbanActor, type KanbanOrder, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
@@ -184,8 +184,11 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           'select asks_badge from brsteel_pcp.production_phases where id = $1', [target])).rows[0]?.asks_badge);
         // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
         if (columnOf(order) === target) {
+          refuse(repeatedMoveError(order, target, people.kanbanActor, people.teams));
           const executorId = asksBadge ? String(workerByBadge(people.workers, badge).id) : null;
-          if (repeatedMove(order, target, executorId) === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
+          const repeated = repeatedMove(order, target, executorId);
+          if (repeated === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
+          if (repeated === 'idle') refuse('Este card já está nesta coluna. Inicie a OS pelo card.');
           return result(null, 'postgres');
         }
         refuse(moveError(order, target, people.kanbanActor, people.teams));
