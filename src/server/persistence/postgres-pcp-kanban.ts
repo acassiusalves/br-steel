@@ -2,7 +2,7 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError,
+  DONE, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf,
   type KanbanActor, type KanbanOrder, type KanbanTeam, type PartsCount, type StepStatus,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
@@ -56,7 +56,7 @@ async function loadPeople(db: Queryable, actor: BoardActor) {
 }
 
 type OrderStepRow = { id: string; operation_id: string; phase_id: string; position: number; status: StepStatus;
-  worker_id: string | null; predecessor_step_id: string | null; paused: boolean };
+  worker_id: string | null; predecessor_step_id: string | null; paused: boolean; waiting: boolean };
 
 /** Contagem das partes da OP `o` (abertas: em "A produzir", em produção ou suspensas), como JSON (chamado nº 9). */
 const PARTS_SQL = `(select json_build_object('total', count(*), 'open', count(*) filter (where c.status in ('a_produzir', 'produzindo', 'suspenso')),
@@ -67,7 +67,7 @@ async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise
   const order = (await db.query(`select o.status, o.phase_id, o.quantity, o.kind, o.parent_order_id, ${PARTS_SQL},
       (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total,
       coalesce((select json_agg(json_build_object('id', t.id, 'operation_id', t.operation_id, 'phase_id', op.phase_id, 'position', t.position,
-          'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id,
+          'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id, 'waiting', t.waiting,
           'paused', exists (select 1 from brsteel_pcp.production_order_step_pauses p where p.step_id = t.id and p.resumed_at is null))
           order by t.position)
         from brsteel_pcp.production_order_steps t join brsteel_pcp.production_operations op on op.id = t.operation_id
@@ -80,7 +80,7 @@ async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise
     quantity: Number(order.quantity), lossTotal: Number(order.loss_total),
     steps: (order.steps as OrderStepRow[]).map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id),
       position: Number(s.position), status: s.status, workerId: s.worker_id ?? null, predecessorId: s.predecessor_step_id ?? null,
-      paused: Boolean(s.paused) })),
+      paused: Boolean(s.paused), waiting: Boolean(s.waiting) })),
   };
 }
 
@@ -123,14 +123,14 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         await client.query('begin isolation level repeatable read read only');
         // Cadastros que o quadro usa, numa consulta só: cada consulta é uma viagem ao banco (chamado nº 6).
         const ref = (await client.query(`select transaction_timestamp() as_of,
-            coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'asks_badge', p.asks_badge) order by l.name, p.position)
+            coalesce((select json_agg(json_build_object('id', p.id, 'name', p.name, 'asks_badge', p.asks_badge, 'waits', p.waits) order by l.name, p.position)
               from brsteel_pcp.production_phases p join brsteel_pcp.production_lines l on l.id = p.line_id where l.active), '[]') phases,
             coalesce((select json_agg(json_build_object('id', r.id, 'name', r.name) order by r.name)
               from brsteel_pcp.loss_reasons r where r.active), '[]') reasons,
             coalesce((select json_agg(json_build_object('weekday', w.weekday, 'starts_at', w.starts_at, 'ends_at', w.ends_at))
               from brsteel_pcp.work_periods w), '[]') periods,
             coalesce((select json_agg(h.day::text) from brsteel_pcp.holidays h), '[]') holidays`)).rows[0] as {
-          as_of: Date; phases: { id: string; name: string; asks_badge: boolean }[]; reasons: { id: string; name: string }[];
+          as_of: Date; phases: { id: string; name: string; asks_badge: boolean; waits: boolean }[]; reasons: { id: string; name: string }[];
           periods: { weekday: number; starts_at: string; ends_at: string }[]; holidays: string[];
         };
         const phases = ref.phases;
@@ -148,7 +148,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           ) cards order by number`)).rows as Row[];
         const ids = orders.map(o => o.id);
         const steps = (await client.query(`select t.id, t.order_id, t.operation_id, op.name as operation_name, op.phase_id, t.position, t.status,
-            t.worker_id, w.name as worker_name, t.started_at, t.finished_at, t.notes, t.predecessor_step_id, t.imported
+            t.worker_id, w.name as worker_name, t.started_at, t.finished_at, t.notes, t.predecessor_step_id, t.imported, t.waiting
           from brsteel_pcp.production_order_steps t join brsteel_pcp.production_operations op on op.id = t.operation_id
           left join brsteel_pcp.workers w on w.id = t.worker_id where t.order_id = any($1) order by t.position`, [ids])).rows as Row[];
         const losses = (await client.query(`select l.order_id, l.quantity, r.name as reason, l.notes, l.created_at
@@ -173,7 +173,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
             kind: o.kind as KanbanOrder['kind'], parts: o.parts as PartsCount,
             steps: orderSteps.map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id), position: Number(s.position),
               status: s.status as KanbanOrder['steps'][number]['status'], workerId: (s.worker_id as string) ?? null, predecessorId: (s.predecessor_step_id as string) ?? null,
-              paused: pauses.some(p => p.step_id === s.id && !p.resumed_at) })),
+              paused: pauses.some(p => p.step_id === s.id && !p.resumed_at), waiting: Boolean(s.waiting) })),
           };
           const target = nextColumn(state);
           const startable = state.steps.find(s => s.phaseId === state.phaseId && s.status === 'aberto');
@@ -185,14 +185,17 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
             // Pausa aberta conta até o fim da OS (finalizada pausada) ou até agora.
             const pausedMinutes = stepPauses.reduce((n, p) => n + (minutes(p.paused_at, p.resumed_at ?? s.finished_at ?? null) ?? 0), 0);
             const run = minutes(s.started_at, s.finished_at ?? null);
+            const waiting = Boolean(s.waiting);
+            const before = i > 0 && orderSteps[i - 1].finished_at ? minutes(orderSteps[i - 1].finished_at, s.started_at ?? null) : null;
             const open = s.status === 'em_execucao' ? stepPauses.find(p => !p.resumed_at) : undefined;
             return { id: String(s.id), operationName: String(s.operation_name), phaseId: String(s.phase_id), position: Number(s.position),
               status: s.status as BoardCard['steps'][number]['status'], workerName: s.worker_id ? workerName.get(String(s.worker_id)) ?? null : null,
               startedAt: iso(s.started_at), finishedAt: iso(s.finished_at), notes: (s.notes as string) ?? null,
               // A espera vai do fim da OS anterior até o início desta; se ela ainda não começou, até agora.
-              waitMinutes: i > 0 && orderSteps[i - 1].finished_at ? minutes(orderSteps[i - 1].finished_at, s.started_at ?? null) : null,
-              runMinutes: run === null ? null : Math.max(0, run - pausedMinutes), pausedMinutes, pausedSince: open ? iso(open.paused_at) : null,
-              imported: Boolean(s.imported) };
+              // OS de espera (chamado nº 10): o tempo na coluna conta como espera, não como execução.
+              waitMinutes: waiting ? (before ?? 0) + (run ?? 0) : before,
+              runMinutes: waiting || run === null ? null : Math.max(0, run - pausedMinutes), pausedMinutes, pausedSince: open ? iso(open.paused_at) : null,
+              imported: Boolean(s.imported), waiting };
           });
           return {
             id: String(o.id), number: Number(o.number), iappNumber: (o.iapp_number as string) ?? null,
@@ -216,7 +219,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         });
         const board: Board = {
           columns: [{ key: TODO, name: 'A produzir', asksBadge: false },
-            ...phases.map(p => ({ key: String(p.id), name: String(p.name), asksBadge: Boolean(p.asks_badge) })), { key: DONE, name: 'Concluído', asksBadge: false }],
+            ...phases.map(p => ({ key: String(p.id), name: String(p.name), asksBadge: Boolean(p.asks_badge) && !p.waits })), { key: DONE, name: 'Concluído', asksBadge: false }],
           cards: cards.sort(queueOrder), lossReasons: reasons.map(r => ({ id: String(r.id), name: String(r.name) })),
           actorWorker: people.me ? { id: String(people.me.id), name: String(people.me.name) } : null,
         };
@@ -234,8 +237,15 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
-        const asksBadge = target !== DONE && Boolean((await client.query(
-          'select asks_badge from brsteel_pcp.production_phases where id = $1', [target])).rows[0]?.asks_badge);
+        const targetPhase = target === DONE ? undefined : (await client.query(
+          'select asks_badge, waits from brsteel_pcp.production_phases where id = $1', [target])).rows[0] as Row | undefined;
+        // Coluna de espera não pede crachá: a OS começa sozinha, sem funcionário (chamado nº 10).
+        const waitStep = target === DONE ? undefined : waitStepOf(order, target, Boolean(targetPhase?.waits));
+        // Num clique repetido a OS de espera já está em execução (não é mais `waitStep`), e continua sem pedir crachá.
+        const alreadyWaiting = order.steps.some(s => s.phaseId === target && s.waiting);
+        const asksBadge = Boolean(targetPhase?.asks_badge) && !waitStep && !alreadyWaiting;
+        // A OS de espera da fase de origem termina ao sair; para a checagem do crachá ela já conta como executada.
+        const leavingWait = order.steps.find(s => s.phaseId === order.phaseId && s.waiting && s.status === 'em_execucao');
         // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
         if (columnOf(order) === target) {
           // Quem acabou de fazer este movimento pode repeti-lo, mesmo quando o roteiro aponta outro líder (OP importada
@@ -253,7 +263,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         let executor: { workerId: string; stepId: string } | null = null;
         if (asksBadge) {
           const worker = workerByBadge(people.workers, badge);
-          const moved: KanbanOrder = { ...order, status: 'produzindo', phaseId: target };
+          const moved: KanbanOrder = { ...order, status: 'produzindo', phaseId: target,
+            steps: order.steps.map(s => s.id === leavingWait?.id ? { ...s, status: 'executada' as const } : s) };
           const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto') ?? fail('Não há OS para iniciar nesta coluna.');
           refuse(startError(moved, step.id, String(worker.id), people.workerOps.get(String(worker.id)) ?? [], Boolean(worker.active),
             people.kanbanActor, people.teams, true));
@@ -268,6 +279,17 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         await event(client, { orderId, kind: 'move', from, to: target, workerId: people.kanbanActor.workerId, userId: actor.userId });
         await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
         if (target === DONE) await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
+        // Chamado nº 10: saindo de uma coluna de espera, a espera termina; entrando numa, ela começa sozinha.
+        if (leavingWait) {
+          await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now() where id = $1`, [leavingWait.id]);
+          await event(client, { orderId, stepId: leavingWait.id, kind: 'finish', userId: actor.userId, payload: { automatic: true, waiting: true } });
+          await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: leavingWait.id } });
+        }
+        if (waitStep) {
+          await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', waiting = true, started_at = now() where id = $1`, [waitStep.id]);
+          await event(client, { orderId, stepId: waitStep.id, kind: 'start', userId: actor.userId, payload: { automatic: true, waiting: true } });
+          await recordWriteAudit(client, { operation: 'pcp.startStep', actor, target: { collection: 'pcp.orderSteps', id: waitStep.id } });
+        }
         if (executor) {
           await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', worker_id = $2, started_at = now() where id = $1`,
             [executor.stepId, executor.workerId]);

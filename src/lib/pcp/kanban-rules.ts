@@ -12,6 +12,8 @@ export type KanbanStep = {
   workerId: string | null; predecessorId: string | null;
   /** OS em execução com pausa aberta: o tempo parado conta como espera. */
   paused?: boolean;
+  /** OS de espera (chamado nº 10): começa sozinha quando o card entra na fase e termina quando ele sai, sem funcionário. */
+  waiting?: boolean;
 };
 export type KanbanOrder = {
   status: 'a_produzir' | 'produzindo' | 'concluido' | 'suspenso' | 'encerrado';
@@ -34,6 +36,7 @@ const byPosition = (steps: readonly KanbanStep[]) => [...steps].sort((a, b) => a
 /** OP que ainda está no quadro: "A produzir" ou em produção. Encerrada, concluída ou suspensa não aceita ação de OS (chamado nº 9). */
 const onBoard = (order: KanbanOrder) => order.status === 'a_produzir' || order.status === 'produzindo';
 const OFF_BOARD = 'Esta OP não está mais no quadro.';
+const WAITING_ENDS = 'A espera termina quando o card passa para a próxima fase.';
 
 /** Coluna onde o card está: "a_produzir", o id da fase ou "concluido". */
 export function columnOf(order: KanbanOrder): string {
@@ -48,6 +51,13 @@ export function currentStep(order: KanbanOrder): KanbanStep | null {
   return inPhase.find(s => s.status !== 'executada') ?? inPhase.at(-1) ?? null;
 }
 
+/** OS de espera da fase (chamado nº 10): só vale com uma única OS da OP na fase; com mais de uma, a fase se comporta como as outras. */
+export function waitStepOf(order: KanbanOrder, phaseId: string, phaseWaits: boolean): KanbanStep | undefined {
+  if (!phaseWaits) return undefined;
+  const inPhase = order.steps.filter(s => s.phaseId === phaseId);
+  return inPhase.length === 1 && inPhase[0].status === 'aberto' ? inPhase[0] : undefined;
+}
+
 /** Próxima OS ainda não executada, na ordem do roteiro. */
 export function nextPendingStep(order: KanbanOrder): KanbanStep | null {
   return byPosition(order.steps).find(s => s.status !== 'executada') ?? null;
@@ -60,8 +70,9 @@ export function nextPendingStep(order: KanbanOrder): KanbanStep | null {
 export function nextColumn(order: KanbanOrder): string | null {
   if (order.status === 'concluido' || order.status === 'encerrado' || order.status === 'suspenso') return null;
   const current = currentStep(order);
-  if (current && current.status !== 'executada') return null;
-  const next = nextPendingStep(order);
+  // A OS de espera não segura o card: ela termina quando o card sai da fase (chamado nº 10).
+  if (current && current.status !== 'executada' && !current.waiting) return null;
+  const next = byPosition(order.steps).find(s => s.status !== 'executada' && !(s.waiting && s.phaseId === order.phaseId));
   if (!next) return DONE;
   return next.phaseId === order.phaseId ? null : next.phaseId;
 }
@@ -157,6 +168,7 @@ export function finishError(order: KanbanOrder, stepId: string, actor: KanbanAct
   if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
+  if (step.waiting) return WAITING_ENDS;
   if (step.status !== 'em_execucao') return 'Esta OS não está em execução.';
   if (lossQuantity < 0) return 'Perda inválida.';
   if (lossQuantity > currentQuantity(order)) return 'A perda não pode passar da quantidade atual da OP.';
@@ -187,6 +199,7 @@ export function pauseError(order: KanbanOrder, stepId: string, pause: boolean, a
   if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
+  if (step.waiting) return WAITING_ENDS;
   if (step.status !== 'em_execucao') return 'Esta OS não está em execução.';
   if (pause && step.paused) return 'Esta OS já está pausada.';
   if (!pause && !step.paused) return 'Esta OS não está pausada.';

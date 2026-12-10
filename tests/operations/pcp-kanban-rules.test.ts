@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -216,5 +216,38 @@ describe('conclusão automática (chamado nº 8)', () => {
       [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
     expect(finishCompletesOrder(naDobra, 's2')).toBe(false);
     expect(finishCompletesOrder(naDobra, 'nao-existe')).toBe(false);
+  });
+});
+
+describe('coluna de espera (chamado nº 10)', () => {
+  const espera = (): KanbanStep => ({ ...step('s1', 'F-check-corte', 0, 'em_execucao'), waiting: true });
+  it('a OS de espera em execução não segura o card, que segue para a próxima fase', () => {
+    const naEspera = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera(), step('s2', 'F-dobra', 1), step('s3', 'F-check-dobra', 2)]);
+    expect(nextColumn(naEspera)).toBe('F-dobra');
+    expect(moveError(naEspera, 'F-dobra', lider, teams)).toBeNull();
+    expect(nextColumn(order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera()]))).toBe('concluido');
+  });
+  it('OS comum em execução continua segurando o card', () => {
+    const comum = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [step('s1', 'F-check-corte', 0, 'em_execucao', 'lider'), step('s2', 'F-dobra', 1)]);
+    expect(nextColumn(comum)).toBeNull();
+  });
+  it('a OS de espera não se finaliza nem se pausa à mão', () => {
+    const naEspera = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera(), step('s2', 'F-dobra', 1)]);
+    expect(finishError(naEspera, 's1', admin, teams, 0)).toMatch(/espera termina/);
+    expect(pauseError(naEspera, 's1', true, admin, teams)).toMatch(/espera termina/);
+  });
+  it('waitStepOf devolve a única OS aberta da fase de espera', () => {
+    const o = order({ status: 'a_produzir', phaseId: null }, [step('s1', 'F-check-corte', 0), step('s2', 'F-dobra', 1)]);
+    expect(waitStepOf(o, 'F-check-corte', true)?.id).toBe('s1');
+  });
+  it('waitStepOf não vale com duas OS da OP na fase: ela se comporta como as outras', () => {
+    const o = order({ status: 'a_produzir', phaseId: null }, [step('s1', 'F-check-corte', 0), step('s2', 'F-check-corte', 1)]);
+    expect(waitStepOf(o, 'F-check-corte', true)).toBeUndefined();
+  });
+  it('waitStepOf não vale em fase sem waits nem com a OS já executada', () => {
+    const aberta = order({ status: 'a_produzir', phaseId: null }, [step('s1', 'F-check-corte', 0)]);
+    expect(waitStepOf(aberta, 'F-check-corte', false)).toBeUndefined();
+    const feita = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [step('s1', 'F-check-corte', 0, 'executada', 'lider')]);
+    expect(waitStepOf(feita, 'F-check-corte', true)).toBeUndefined();
   });
 });
