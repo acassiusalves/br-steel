@@ -48,13 +48,15 @@ export async function getSessionFromToken(token?: string | null): Promise<(Sessi
   if (!stored || stored.active === false || !isKnownRole(stored.role) || stored.authVersion !== session.authVersion) return null;
   return { ...session, user: publicUser(stored) };
 }
-export async function getSessionFromRequest(request: Request) {
+export function sessionTokenFromRequest(request: Request): string | null {
   const cookie = (request.headers.get('cookie') || '').split(';').map(p => p.trim())
     .find(p => p.startsWith(`${AUTH_COOKIE_NAME}=`));
   if (!cookie) return null;
-  let token: string;
-  try { token = decodeURIComponent(cookie.slice(AUTH_COOKIE_NAME.length + 1)); } catch { return null; }
-  return getSessionFromToken(token);
+  try { return decodeURIComponent(cookie.slice(AUTH_COOKIE_NAME.length + 1)); } catch { return null; }
+}
+export async function getSessionFromRequest(request: Request) {
+  const token = sessionTokenFromRequest(request);
+  return token ? getSessionFromToken(token) : null;
 }
 export function sessionCookieHeader(token: string) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';

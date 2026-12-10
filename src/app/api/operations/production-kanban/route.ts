@@ -6,6 +6,11 @@ import { createServerTimer } from '@/server/operations/server-timing';
 import { productionKanban as k } from '@/server/operations/production-kanban';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+/**
+ * O Kanban faz várias consultas em sequência ao PostgreSQL, que fica em São Paulo (sa-east-1). Rodar a função na
+ * mesma região corta a viagem de cada consulta (chamado nº 6). A sessão ainda vem do Firestore nos EUA, numa leitura só.
+ */
+export const preferredRegion = 'gru1';
 
 const body = z.object({ action: z.enum(['move', 'start', 'finish', 'pause', 'close', 'priority']), data: z.unknown() }).strict();
 type Action = z.infer<typeof body>['action'];
