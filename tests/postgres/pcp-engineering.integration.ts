@@ -994,6 +994,13 @@ test('correção do chamado nº 9: conclui a OP-mãe de corte sem parte aberta, 
   await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = any($1)`, [pronta.children.map(c => c.id)]);
   const aberta = await corteFamily(2);
   await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = $1`, [aberta.children[0].id]);
+  // Mãe só com partes encerradas (nenhuma concluída) não conclui.
+  const encerradas = await corteFamily(2);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'encerrado' where id = any($1)`, [encerradas.children.map(c => c.id)]);
+  // OP semanal com partes todas concluídas segue o roteiro dela: não é mãe de corte.
+  const semanal = await corteFamily(1);
+  await pool.query(`update brsteel_pcp.production_orders set kind = 'semanal' where id = $1`, [semanal.motherId]);
+  await pool.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null where id = $1`, [semanal.children[0].id]);
   const pending9 = async () => ((await pool.query(checkSql())).rows as { motivo: string; ops: number }[])
     .filter(r => r.motivo === 'correcao-chamado-9').reduce((n, r) => n + Number(r.ops), 0);
   const audits9 = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders' and target_id = 'correcao-chamado-9'`)).rows[0].count);
@@ -1004,6 +1011,8 @@ test('correção do chamado nº 9: conclui a OP-mãe de corte sem parte aberta, 
   await pool.query(concludeSql());
   assert.equal(await status(pronta.motherId), 'concluido');
   assert.equal(await status(aberta.motherId), 'a_produzir');
+  assert.equal(await status(encerradas.motherId), 'a_produzir');
+  assert.equal(await status(semanal.motherId), 'a_produzir');
   const moves = (await pool.query(`select from_column, user_id, payload from brsteel_pcp.production_order_events where order_id = $1 and kind = 'move'`, [pronta.motherId])).rows;
   assert.deepEqual(moves, [{ from_column: 'a_produzir', user_id: 'script', payload: { automatic: true, reason: 'correcao-chamado-9' } }]);
   assert.equal(await pending9(), 0);

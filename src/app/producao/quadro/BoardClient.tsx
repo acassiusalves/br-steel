@@ -319,8 +319,8 @@ export default function BoardClient() {
             {closing?.description ?? closing?.sku} · {closing ? fmt(closing.quantity) : ''} un. A OP sai do quadro e não conta mais em nenhum relatório
             nem no &quot;Em OP&quot; do gerador. As partes ainda abertas saem junto; as já concluídas ficam como estão. Fica registrada como encerrada, com o motivo.
           </p>
-          <div className="space-y-1"><Label htmlFor="close-reason">Motivo (obrigatório)</Label>
-            <Textarea id="close-reason" rows={2} value={closeReason} onChange={e => setCloseReason(e.target.value)} /></div>
+          <div className="space-y-1"><Label htmlFor="close-reason">Motivo (obrigatório, mínimo de 3 caracteres)</Label>
+            <Textarea id="close-reason" rows={2} maxLength={300} value={closeReason} onChange={e => setCloseReason(e.target.value)} /></div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setClosing(null)}>Cancelar</Button>
             <Button variant="destructive" onClick={confirmClose} disabled={busy !== null || closeReason.trim().length < 3}>{busy?.startsWith('close') && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Encerrar OP</Button>
