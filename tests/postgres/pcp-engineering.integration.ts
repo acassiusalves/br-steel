@@ -1023,3 +1023,17 @@ test('correção do chamado nº 9: conclui a OP-mãe de corte sem parte aberta, 
   assert.equal(Number((await pool.query(`select count(*) from brsteel_pcp.production_order_events where order_id = $1 and kind = 'move'`, [pronta.motherId])).rows[0].count), 1);
   assert.equal(await audits9(), auditsBefore + 1);
 });
+
+test('migration da coluna de espera (chamado nº 10): fase com waits e OS de espera sem funcionário', async () => {
+  const op = (await pool.query('select id, phase_id from brsteel_pcp.production_operations order by code limit 1')).rows[0];
+  assert.equal((await pool.query('select waits from brsteel_pcp.production_phases where id = $1', [op.phase_id])).rows[0].waits, false);
+  const orderId = (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, phase_id, created_by)
+    values ('semanal', 'SKU-ESPERA-10', 1, 'produzindo', $1, 'teste') returning id`, [op.phase_id])).rows[0].id as string;
+  // OS de espera, sem funcionário: aceita em execução e executada.
+  const stepId = (await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status, waiting, started_at)
+    values ($1, $2, 0, 'em_execucao', true, now()) returning id`, [orderId, op.id])).rows[0].id as string;
+  await pool.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now() where id = $1`, [stepId]);
+  // OS comum em execução sem funcionário continua recusada.
+  await assert.rejects(pool.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', waiting = false, finished_at = null where id = $1`, [stepId]),
+    /production_order_steps_timeline/);
+});
