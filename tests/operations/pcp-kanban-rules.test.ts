@@ -218,3 +218,22 @@ describe('conclusão automática (chamado nº 8)', () => {
     expect(finishCompletesOrder(naDobra, 'nao-existe')).toBe(false);
   });
 });
+
+describe('coluna de espera (chamado nº 10)', () => {
+  const espera = (): KanbanStep => ({ ...step('s1', 'F-check-corte', 0, 'em_execucao'), waiting: true });
+  it('a OS de espera em execução não segura o card, que segue para a próxima fase', () => {
+    const naEspera = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera(), step('s2', 'F-dobra', 1), step('s3', 'F-check-dobra', 2)]);
+    expect(nextColumn(naEspera)).toBe('F-dobra');
+    expect(moveError(naEspera, 'F-dobra', lider, teams)).toBeNull();
+    expect(nextColumn(order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera()]))).toBe('concluido');
+  });
+  it('OS comum em execução continua segurando o card', () => {
+    const comum = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [step('s1', 'F-check-corte', 0, 'em_execucao', 'lider'), step('s2', 'F-dobra', 1)]);
+    expect(nextColumn(comum)).toBeNull();
+  });
+  it('a OS de espera não se finaliza nem se pausa à mão', () => {
+    const naEspera = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [espera(), step('s2', 'F-dobra', 1)]);
+    expect(finishError(naEspera, 's1', admin, teams, 0)).toMatch(/espera termina/);
+    expect(pauseError(naEspera, 's1', true, admin, teams)).toMatch(/espera termina/);
+  });
+});
