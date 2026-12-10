@@ -871,3 +871,38 @@ test('a demanda fiscal da fila corta por item, relê NF-e pendente e registra co
   assert.ok(empty.coveredTo && empty.coveredTo >= day);
   assert.ok(empty.listedAt);
 });
+
+test('correção do chamado nº 8: conclui só as OPs com todas as OS executadas, uma vez', async () => {
+  const { checkSql, concludeSql } = await import('../../scripts/pcp-concluir-ops-finalizadas');
+  const operation = (await pool.query('select id, phase_id from brsteel_pcp.production_operations order by code limit 1')).rows[0];
+  const order = async (sku: string, status: string, stepStatus: string) => {
+    const id = (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, phase_id, created_by)
+      values ('corte', $1, 1, $2, $3, 'teste') returning id`, [sku, status, status === 'produzindo' ? operation.phase_id : null])).rows[0].id as string;
+    await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status, imported) values ($1, $2, 0, $3, true)`,
+      [id, operation.id, stepStatus]);
+    return id;
+  };
+  const parada = await order('SKU-FIX-1', 'produzindo', 'executada');
+  const aberta = await order('SKU-FIX-2', 'produzindo', 'em_execucao');
+  const concluida = await order('SKU-FIX-3', 'concluido', 'executada');
+  const pending = async () => ((await pool.query(checkSql())).rows as { ops: number }[]).reduce((n, r) => n + Number(r.ops), 0);
+  const audits = async () => Number((await pool.query(`select count(*) from brsteel_write.audit where operation = 'pcp.concludeFinishedOrders'`)).rows[0].count);
+  const status = async (id: string) => (await pool.query('select status, phase_id from brsteel_pcp.production_orders where id = $1', [id])).rows[0];
+
+  assert.ok(await pending() >= 1);
+  const auditsBefore = await audits();
+  await pool.query(concludeSql());
+  assert.deepEqual(await status(parada), { status: 'concluido', phase_id: null });
+  assert.equal((await status(aberta)).status, 'produzindo');
+  assert.equal((await status(concluida)).status, 'concluido');
+  const moves = (await pool.query(`select order_id, from_column, to_column, user_id, payload from brsteel_pcp.production_order_events
+    where order_id = any($1) and kind = 'move'`, [[parada, aberta, concluida]])).rows;
+  assert.deepEqual(moves, [{ order_id: parada, from_column: operation.phase_id, to_column: 'concluido', user_id: 'script',
+    payload: { automatic: true, reason: 'correcao-chamado-8' } }]);
+  assert.equal(await pending(), 0);
+  assert.equal(await audits(), auditsBefore + 1);
+
+  // Segunda execução: nada mais a concluir, nenhum evento novo.
+  await pool.query(concludeSql());
+  assert.equal(Number((await pool.query('select count(*) from brsteel_pcp.production_order_events where order_id = $1', [parada])).rows[0].count), 1);
+});
