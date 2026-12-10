@@ -2,7 +2,7 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, startError,
+  DONE, TODO, closeError, columnOf, currentQuantity, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, startError,
   type KanbanActor, type KanbanOrder, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
@@ -16,6 +16,19 @@ type Row = Record<string, unknown>;
 type Queryable = Pool | PoolClient;
 
 const refuse = (message: string | null) => { if (message) throw new OperationError('INVALID_INPUT', message); };
+function fail(message: string): never { throw new OperationError('INVALID_INPUT', message); }
+
+/** Crachá bipado → funcionário, com a mesma normalização do cadastro e do login. */
+function workerByBadge(workers: Row[], badge: string | null | undefined): Row {
+  if (!badge?.trim()) fail('Bipe ou digite o crachá de quem vai executar.');
+  const code = normalizeBadge(badge);
+  // Antes da migration do formato, um código repetido em maiúsculas e minúsculas ainda pode existir: nesse caso,
+  // recusa em vez de escolher uma pessoa por acaso.
+  const matches = code ? workers.filter(w => normalizeBadge(String(w.badge)) === code) : [];
+  if (matches.length > 1) fail('Este crachá está repetido no cadastro de funcionários. Corrija na Engenharia antes de bipar.');
+  return matches[0] ?? fail('Crachá não encontrado.');
+}
+
 const iso = (value: unknown) => (value ? (value as Date).toISOString() : null);
 
 /** Tudo o que as regras precisam saber sobre equipes, funcionários e o usuário logado. */
@@ -167,26 +180,24 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
-        refuse(moveError(order, target, people.kanbanActor, people.teams));
         const asksBadge = target !== DONE && Boolean((await client.query(
           'select asks_badge from brsteel_pcp.production_phases where id = $1', [target])).rows[0]?.asks_badge);
+        // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
+        if (columnOf(order) === target) {
+          const executorId = asksBadge ? String(workerByBadge(people.workers, badge).id) : null;
+          if (repeatedMove(order, target, executorId) === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
+          return result(null, 'postgres');
+        }
+        refuse(moveError(order, target, people.kanbanActor, people.teams));
         // Na coluna de operação, o card só entra com quem vai executar: o líder bipa o crachá e a OS começa.
         let executor: { workerId: string; stepId: string } | null = null;
         if (asksBadge) {
-          if (!badge?.trim()) refuse('Bipe ou digite o crachá de quem vai executar.');
-          const code = normalizeBadge(badge);
-          // Mesma normalização do cadastro e do login. Antes da migration do formato, um código repetido em
-          // maiúsculas e minúsculas ainda pode existir: nesse caso, recusa em vez de escolher uma pessoa por acaso.
-          const matches = code ? people.workers.filter(w => normalizeBadge(String(w.badge)) === code) : [];
-          if (matches.length > 1) refuse('Este crachá está repetido no cadastro de funcionários. Corrija na Engenharia antes de bipar.');
-          const worker = matches[0];
-          if (!worker) refuse('Crachá não encontrado.');
+          const worker = workerByBadge(people.workers, badge);
           const moved: KanbanOrder = { ...order, status: 'produzindo', phaseId: target };
-          const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto');
-          if (!step) refuse('Não há OS para iniciar nesta coluna.');
-          refuse(startError(moved, step!.id, String(worker!.id), people.workerOps.get(String(worker!.id)) ?? [], Boolean(worker!.active),
+          const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto') ?? fail('Não há OS para iniciar nesta coluna.');
+          refuse(startError(moved, step.id, String(worker.id), people.workerOps.get(String(worker.id)) ?? [], Boolean(worker.active),
             people.kanbanActor, people.teams, true));
-          executor = { workerId: String(worker!.id), stepId: step!.id };
+          executor = { workerId: String(worker.id), stepId: step.id };
         }
         const from = columnOf(order);
         if (target === DONE) {

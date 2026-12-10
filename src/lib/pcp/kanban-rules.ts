@@ -81,6 +81,17 @@ export function moveError(order: KanbanOrder, target: string, actor: KanbanActor
 }
 
 /**
+ * Pedido para pôr o card na coluna em que ele já está: clique repetido ou tela desatualizada (chamado nº 6).
+ * 'repeat': é o mesmo movimento e não há o que gravar. 'taken': o card entrou na coluna com outra pessoa.
+ */
+export function repeatedMove(order: KanbanOrder, target: string, executorId: string | null): 'repeat' | 'taken' | null {
+  if (columnOf(order) !== target) return null;
+  if (executorId === null) return 'repeat';
+  const started = byPosition(order.steps).find(s => s.phaseId === target && s.status !== 'aberto');
+  return started?.workerId === executorId ? 'repeat' : 'taken';
+}
+
+/**
  * Quem pode iniciar a OS. Com `byBadge`, o funcionário se identificou com o crachá no terminal do líder:
  * o crachá vale como a presença dele, então não importa de qual equipe é quem opera a tela.
  */
