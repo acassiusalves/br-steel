@@ -18,6 +18,8 @@ export type BoardStep = {
   pausedSince: string | null;
   /** OS trazida do iApp já iniciada: sem funcionário e sem horário de início. */
   imported: boolean;
+  /** OS de espera (chamado nº 10): começa e termina sozinha, sem funcionário; o tempo conta como espera. */
+  waiting: boolean;
 };
 export type BoardLoss = { quantity: number; reason: string; notes: string | null; createdAt: string };
 export type BoardCard = {
