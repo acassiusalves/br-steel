@@ -94,6 +94,8 @@ async function lastMoverOf(db: Queryable, orderId: string, target: string): Prom
 /**
  * Depois que uma parte sai do quadro, a OP-mãe de corte conclui se não sobrou parte aberta e ao menos uma foi
  * concluída (chamado nº 9). Roda na mesma transação de quem tirou a parte do quadro.
+ * Depende da transação SERIALIZABLE de `withOperationalWrite`: duas partes irmãs finalizadas ao mesmo tempo não
+ * deixam a mãe sem concluir, porque uma das transações é refeita.
  */
 async function concludeCorteMother(client: PoolClient, parentId: string | null, actor: BoardActor, workerId: string | null) {
   if (!parentId) return;

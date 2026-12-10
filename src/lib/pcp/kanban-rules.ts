@@ -31,6 +31,10 @@ export const TODO = 'a_produzir';
 
 const byPosition = (steps: readonly KanbanStep[]) => [...steps].sort((a, b) => a.position - b.position);
 
+/** OP que ainda está no quadro: "A produzir" ou em produção. Encerrada, concluída ou suspensa não aceita ação de OS (chamado nº 9). */
+const onBoard = (order: KanbanOrder) => order.status === 'a_produzir' || order.status === 'produzindo';
+const OFF_BOARD = 'Esta OP não está mais no quadro.';
+
 /** Coluna onde o card está: "a_produzir", o id da fase ou "concluido". */
 export function columnOf(order: KanbanOrder): string {
   if (order.status === 'concluido') return DONE;
@@ -135,6 +139,7 @@ export function repeatedMoveError(order: KanbanOrder, target: string, actor: Kan
  */
 export function startError(order: KanbanOrder, stepId: string, workerId: string, workerOperationIds: readonly string[],
   workerActive: boolean, actor: KanbanActor, teams: readonly KanbanTeam[], byBadge = false): string | null {
+  if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
   if (order.phaseId !== step.phaseId) return 'Mova o card para a fase desta OS antes de iniciá-la.';
@@ -149,6 +154,7 @@ export function startError(order: KanbanOrder, stepId: string, workerId: string,
 
 export function finishError(order: KanbanOrder, stepId: string, actor: KanbanActor, teams: readonly KanbanTeam[],
   lossQuantity: number): string | null {
+  if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
   if (step.status !== 'em_execucao') return 'Esta OS não está em execução.';
@@ -163,7 +169,7 @@ export function finishError(order: KanbanOrder, stepId: string, actor: KanbanAct
  * Só vale para OP que ainda está no quadro (`a_produzir` ou `produzindo`).
  */
 export function finishCompletesOrder(order: KanbanOrder, stepId: string): boolean {
-  if (order.status !== 'a_produzir' && order.status !== 'produzindo') return false;
+  if (!onBoard(order)) return false;
   return order.steps.some(s => s.id === stepId) && order.steps.every(s => s.id === stepId || s.status === 'executada');
 }
 
@@ -178,6 +184,7 @@ function holdsStep(actor: KanbanActor, teams: readonly KanbanTeam[], step: Kanba
 
 /** Pausar (`pause = true`) ou retomar a OS em execução: as mesmas pessoas que podem finalizá-la. */
 export function pauseError(order: KanbanOrder, stepId: string, pause: boolean, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
+  if (!onBoard(order)) return OFF_BOARD;
   const step = order.steps.find(s => s.id === stepId);
   if (!step) return 'OS não encontrada nesta OP.';
   if (step.status !== 'em_execucao') return 'Esta OS não está em execução.';
@@ -189,7 +196,7 @@ export function pauseError(order: KanbanOrder, stepId: string, pause: boolean, a
 /** Encerrar a OP: só o administrador, em qualquer coluna do quadro, mesmo com OS iniciada (chamado nº 9). */
 export function closeError(order: KanbanOrder, actor: KanbanActor): string | null {
   if (!actor.isAdmin) return 'Só o administrador encerra OP.';
-  if (order.status !== 'a_produzir' && order.status !== 'produzindo') return 'Só dá para encerrar OP que está no quadro.';
+  if (!onBoard(order)) return 'Só dá para encerrar OP que está no quadro.';
   return null;
 }
 

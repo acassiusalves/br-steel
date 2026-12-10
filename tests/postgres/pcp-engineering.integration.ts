@@ -979,6 +979,13 @@ test('encerrar OP com motivo, em qualquer coluna; partes abertas saem junto (cha
   assert.equal(await status(b.children[1].id), 'encerrado');
   assert.equal(await status(b.motherId), 'concluido');
   assert.equal((await pool.query('select status from brsteel_pcp.production_order_steps where id = $1', [b.children[1].stepId])).rows[0].status, 'em_execucao');
+
+  // Tela desatualizada: OP encerrada não volta ao quadro por iniciar, finalizar ou pausar.
+  const c = await corteFamily(1);
+  await kanban.close(c.children[0].id, asAdmin, 'Chapa errada');
+  await assert.rejects(kanban.finish(c.children[0].id, c.children[0].stepId, noLoss, asAdmin), /não está mais no quadro/);
+  await assert.rejects(kanban.pause(c.children[0].id, c.children[0].stepId, asAdmin), /não está mais no quadro/);
+  assert.equal(await status(c.children[0].id), 'encerrado');
 });
 
 test('correção do chamado nº 9: conclui a OP-mãe de corte sem parte aberta, uma vez', async () => {

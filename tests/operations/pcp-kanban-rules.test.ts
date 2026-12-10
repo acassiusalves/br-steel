@@ -108,6 +108,16 @@ describe('encerrar OP (chamado nº 9)', () => {
     expect(closeError(order({ status: 'concluido', phaseId: null }), admin)).toMatch(/no quadro/);
     expect(closeError(order({ status: 'encerrado' }), admin)).toMatch(/no quadro/);
   });
+
+  it('OS de OP que saiu do quadro não inicia, não finaliza e não pausa', () => {
+    const steps = [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)];
+    for (const status of ['encerrado', 'concluido', 'suspenso'] as const) {
+      const fora = order({ status, phaseId: 'F-dobra' }, steps);
+      expect(startError(fora, 's3', 'lider', ['op-s3'], true, admin, teams)).toMatch(/não está mais no quadro/);
+      expect(finishError(fora, 's2', admin, teams, 0)).toMatch(/não está mais no quadro/);
+      expect(pauseError(fora, 's2', true, admin, teams)).toMatch(/não está mais no quadro/);
+    }
+  });
 });
 
 describe('OP-mãe de corte (chamado nº 9)', () => {
