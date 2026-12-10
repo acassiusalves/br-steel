@@ -29,6 +29,25 @@ function countingPool() {
   } as unknown as Pool;
   return { pool, count: () => count };
 }
+
+/** Família sintética de corte: OP-mãe em "A produzir" e partes em produção no Corte, com a OS "Cortar" em execução (chamado nº 9). */
+async function corteFamily(parts: number) {
+  const cortar = (await pool.query('select id, phase_id from brsteel_pcp.production_operations order by code limit 1')).rows[0];
+  const worker = (await pool.query('select id from brsteel_pcp.workers order by name limit 1')).rows[0].id as string;
+  const insert = async (status: string, phaseId: string | null, parentId: string | null) =>
+    (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, phase_id, parent_order_id, created_by)
+      values ('corte', 'SKU-CORTE-9', 1, $1, $2, $3, 'teste') returning id`, [status, phaseId, parentId])).rows[0].id as string;
+  const motherId = await insert('a_produzir', null, null);
+  await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status) values ($1, $2, 0, 'aberto')`, [motherId, cortar.id]);
+  const children: { id: string; stepId: string }[] = [];
+  for (let i = 0; i < parts; i++) {
+    const id = await insert('produzindo', cortar.phase_id, motherId);
+    const stepId = (await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position, status, worker_id, started_at)
+      values ($1, $2, 0, 'em_execucao', $3, now()) returning id`, [id, cortar.id, worker])).rows[0].id as string;
+    children.push({ id, stepId });
+  }
+  return { motherId, children };
+}
 const actor: WriteActor = { userId: 'admin', source: 'web', clientId: null, idempotencyKey: null };
 const ctx = (role: 'Administrador' | 'Operador'): AccessContext => ({
   actor: { userId: role, role, source: 'web' }, active: true, capabilities: ['producao:read', 'producao:write'],
@@ -907,4 +926,28 @@ test('correção do chamado nº 8: conclui só as OPs com todas as OS executadas
   await pool.query(concludeSql());
   assert.equal(Number((await pool.query('select count(*) from brsteel_pcp.production_order_events where order_id = $1', [parada])).rows[0].count), 1);
   assert.equal(await audits(), auditsBefore + 1);
+});
+
+test('OP-mãe de corte conclui quando a última parte sai do quadro (chamado nº 9)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const noLoss = { lossQuantity: 0, lossReasonId: null, notes: null };
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+  const { motherId, children: [first, second] } = await corteFamily(2);
+
+  await kanban.finish(first.id, first.stepId, noLoss, asAdmin);
+  assert.equal(await status(first.id), 'concluido');
+  assert.equal(await status(motherId), 'a_produzir');
+  const board = (await kanban.board(asAdmin)).data;
+  const mother = board.cards.find(c => c.id === motherId)!;
+  assert.deepEqual(mother.parts, { total: 2, open: 1, concluded: 1 });
+  assert.equal(mother.allowed.moveTo, null);
+  assert.equal(board.cards.find(c => c.id === first.id)!.parts, null);
+
+  await kanban.finish(second.id, second.stepId, noLoss, asAdmin);
+  assert.equal(await status(motherId), 'concluido');
+  const moves = (await pool.query(`select from_column, to_column, user_id, payload from brsteel_pcp.production_order_events
+    where order_id = $1 and kind = 'move'`, [motherId])).rows;
+  assert.deepEqual(moves, [{ from_column: 'a_produzir', to_column: 'concluido', user_id: 'admin', payload: { automatic: true, reason: 'partes-concluidas' } }]);
 });

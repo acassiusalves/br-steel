@@ -29,6 +29,8 @@ export type BoardCard = {
   origin: 'fila' | 'avulsa' | 'pedido' | 'iapp'; salesOrderNumber: string | null;
   /** Número da OP mãe, quando esta é uma parte para o corte. */
   parentNumber: number | null;
+  /** Partes para o corte desta OP (chamado nº 9); null quando ela não tem partes. */
+  parts: { total: number; open: number; concluded: number } | null;
   /** Soma dos tempos úteis de execução e de espera das OS (a espera inclui as pausas). */
   totals: { runMinutes: number; waitMinutes: number };
   /** O que o usuário logado pode fazer neste card agora. */

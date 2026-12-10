@@ -2,8 +2,8 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, currentQuantity, finishCompletesOrder, finishError, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError,
-  type KanbanActor, type KanbanOrder, type KanbanTeam, type StepStatus,
+  DONE, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError,
+  type KanbanActor, type KanbanOrder, type KanbanTeam, type PartsCount, type StepStatus,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
 import { businessMinutes, type WorkPeriod } from '@/lib/pcp/business-time';
@@ -58,9 +58,13 @@ async function loadPeople(db: Queryable, actor: BoardActor) {
 type OrderStepRow = { id: string; operation_id: string; phase_id: string; position: number; status: StepStatus;
   worker_id: string | null; predecessor_step_id: string | null; paused: boolean };
 
+/** Contagem das partes da OP `o` (abertas: em "A produzir", em produção ou suspensas), como JSON (chamado nº 9). */
+const PARTS_SQL = `(select json_build_object('total', count(*), 'open', count(*) filter (where c.status in ('a_produzir', 'produzindo', 'suspenso')),
+    'concluded', count(*) filter (where c.status = 'concluido')) from brsteel_pcp.production_orders c where c.parent_order_id = o.id) parts`;
+
 /** Lê a OP com suas OS no formato das regras, numa consulta só. `lock` trava a OP para a gravação. */
-async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string }> {
-  const order = (await db.query(`select o.status, o.phase_id, o.quantity,
+async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string; parentId: string | null }> {
+  const order = (await db.query(`select o.status, o.phase_id, o.quantity, o.kind, o.parent_order_id, ${PARTS_SQL},
       (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total,
       coalesce((select json_agg(json_build_object('id', t.id, 'operation_id', t.operation_id, 'phase_id', op.phase_id, 'position', t.position,
           'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id,
@@ -72,6 +76,7 @@ async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise
   if (!order) throw new OperationError('NOT_FOUND', 'OP não encontrada.', 404);
   return {
     id: orderId, status: order.status as KanbanOrder['status'], phaseId: (order.phase_id as string) ?? null,
+    kind: order.kind as KanbanOrder['kind'], parts: order.parts as PartsCount, parentId: (order.parent_order_id as string) ?? null,
     quantity: Number(order.quantity), lossTotal: Number(order.loss_total),
     steps: (order.steps as OrderStepRow[]).map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id),
       position: Number(s.position), status: s.status, workerId: s.worker_id ?? null, predecessorId: s.predecessor_step_id ?? null,
@@ -84,6 +89,21 @@ async function lastMoverOf(db: Queryable, orderId: string, target: string): Prom
   const row = (await db.query(`select user_id from brsteel_pcp.production_order_events
     where order_id = $1 and kind = 'move' and to_column = $2 order by created_at desc limit 1`, [orderId, target])).rows[0] as Row | undefined;
   return row ? String(row.user_id) : null;
+}
+
+/**
+ * Depois que uma parte sai do quadro, a OP-mãe de corte conclui se não sobrou parte aberta e ao menos uma foi
+ * concluída (chamado nº 9). Roda na mesma transação de quem tirou a parte do quadro.
+ */
+async function concludeCorteMother(client: PoolClient, parentId: string | null, actor: BoardActor, workerId: string | null) {
+  if (!parentId) return;
+  const mother = await loadOrder(client, parentId, true);
+  if (mother.status !== 'a_produzir' && mother.status !== 'produzindo') return;
+  if (!isCorteMother(mother) || !corteMotherCompletes(mother.parts!)) return;
+  await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [parentId]);
+  await event(client, { orderId: parentId, kind: 'move', from: columnOf(mother), to: DONE, workerId, userId: actor.userId,
+    payload: { automatic: true, reason: 'partes-concluidas' } });
+  await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: parentId } });
 }
 
 async function event(client: PoolClient, row: { orderId: string; stepId?: string | null; kind: 'move' | 'start' | 'finish' | 'loss' | 'pause' | 'resume' | 'close' | 'priority';
@@ -116,12 +136,12 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         const orders = (await client.query(`select * from (
             select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
-              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
+              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total, ${PARTS_SQL}
             from brsteel_pcp.production_orders o where o.status in ('a_produzir', 'produzindo')
             union all
             select * from (select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
-              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total
+              (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total, ${PARTS_SQL}
               from brsteel_pcp.production_orders o where o.status = 'concluido' order by o.updated_at desc, o.number desc limit 50) done
           ) cards order by number`)).rows as Row[];
         const ids = orders.map(o => o.id);
@@ -148,6 +168,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           const orderSteps = steps.filter(s => s.order_id === o.id);
           const state: KanbanOrder = {
             status: o.status as KanbanOrder['status'], phaseId: (o.phase_id as string) ?? null, quantity: Number(o.quantity), lossTotal: Number(o.loss_total),
+            kind: o.kind as KanbanOrder['kind'], parts: o.parts as PartsCount,
             steps: orderSteps.map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id), position: Number(s.position),
               status: s.status as KanbanOrder['steps'][number]['status'], workerId: (s.worker_id as string) ?? null, predecessorId: (s.predecessor_step_id as string) ?? null,
               paused: pauses.some(p => p.step_id === s.id && !p.resumed_at) })),
@@ -174,7 +195,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           return {
             id: String(o.id), number: Number(o.number), iappNumber: (o.iapp_number as string) ?? null,
             urgent: o.priority === 'urgente', origin: o.origin as BoardCard['origin'], salesOrderNumber: (o.bling_order_number as string) ?? null,
-            parentNumber: o.parent_number == null ? null : Number(o.parent_number), kind: o.kind as OrderKind, sku: String(o.sku), description: (o.description as string) ?? null,
+            parentNumber: o.parent_number == null ? null : Number(o.parent_number),
+            parts: (o.parts as PartsCount).total > 0 ? (o.parts as PartsCount) : null, kind: o.kind as OrderKind, sku: String(o.sku), description: (o.description as string) ?? null,
             quantity: state.quantity, currentQuantity: currentQuantity(state), column: columnOf(state), createdAt: iso(o.created_at)!,
             steps: boardSteps,
             totals: { runMinutes: boardSteps.reduce((n, t) => n + (t.runMinutes ?? 0), 0), waitMinutes: boardSteps.reduce((n, t) => n + (t.waitMinutes ?? 0) + t.pausedMinutes, 0) },
@@ -243,6 +265,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
         }
         await event(client, { orderId, kind: 'move', from, to: target, workerId: people.kanbanActor.workerId, userId: actor.userId });
         await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+        if (target === DONE) await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
         if (executor) {
           await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', worker_id = $2, started_at = now() where id = $1`,
             [executor.stepId, executor.workerId]);
@@ -295,6 +318,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
           await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
           await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
           await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+          await concludeCorteMother(client, order.parentId, actor, workerId);
         } else {
           await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
         }
