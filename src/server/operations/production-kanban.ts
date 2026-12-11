@@ -9,6 +9,11 @@ export const BOARD_PAGE = '/producao/quadro';
 
 const uuid = z.string().uuid();
 const target = z.union([uuid, z.literal('concluido')]);
+/** Ação em grupo (chamado nº 7): de 1 a 100 OPs, sem repetir. */
+const REPEATED = 'A mesma OP aparece mais de uma vez na lista.';
+const orderIds = z.array(uuid).min(1).max(100).refine(v => new Set(v).size === v.length, REPEATED);
+const finishItems = z.array(z.object({ orderId: uuid, stepId: uuid }).strict()).min(1).max(100)
+  .refine(v => new Set(v.map(i => i.orderId)).size === v.length, REPEATED);
 const finishSchema = z.object({
   lossQuantity: z.number().finite().min(0).max(1_000_000).default(0),
   lossReasonId: uuid.nullable().default(null),
@@ -42,6 +47,11 @@ export function createKanbanOperations(repository: KanbanRepository) {
       const data = z.object({ orderId: uuid, target, badge: z.string().trim().max(50).nullable().default(null) }).strict().parse(input);
       return freshBoard(ctx, () => repository.move(data.orderId, data.target, boardActor(ctx), data.badge));
     },
+    async moveMany(ctx: AccessContext, input: unknown) {
+      requireOperation(ctx, 'producao:write', BOARD_PAGE);
+      const data = z.object({ orderIds, target, badge: z.string().trim().max(50).nullable().default(null) }).strict().parse(input);
+      return freshBoard(ctx, () => repository.moveMany(data.orderIds, data.target, boardActor(ctx), data.badge));
+    },
     async start(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, workerId: uuid }).strict().parse(input);
@@ -51,6 +61,11 @@ export function createKanbanOperations(repository: KanbanRepository) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, finish: finishSchema }).strict().parse(input);
       return freshBoard(ctx, () => repository.finish(data.orderId, data.stepId, data.finish, boardActor(ctx)));
+    },
+    async finishMany(ctx: AccessContext, input: unknown) {
+      requireOperation(ctx, 'producao:write', BOARD_PAGE);
+      const data = z.object({ items: finishItems }).strict().parse(input);
+      return freshBoard(ctx, () => repository.finishMany(data.items, boardActor(ctx)));
     },
     async pause(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
