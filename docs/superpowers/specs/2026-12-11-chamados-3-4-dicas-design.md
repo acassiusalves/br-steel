@@ -83,6 +83,7 @@ Em `src/app/configuracoes/page.tsx`:
 - **Coluna "Funcionário" na tabela de usuários**, entre "Função" e "Ativo":
   - mostra o nome do funcionário vinculado (`workers.userId` igual ao id do usuário);
   - abaixo, "Líder de: Corte, Dobra", com as equipes abertas em que ele é o líder, em ordem alfabética;
+  - funcionário inativo aparece com "(inativo)" e sem equipes, porque o quadro não usa funcionário inativo;
   - sem vínculo, mostra "—".
   - Os dados vêm de `getEngineering()` (`src/services/engineering-service.ts`), lida uma vez ao abrir a página. Se a
     leitura falhar, a coluna mostra "—" e o resto da página funciona.
