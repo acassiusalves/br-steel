@@ -161,7 +161,7 @@ Antes, confira que a porta 55436 está livre: `docker ps --filter label=brsteel.
 não deve listar nada. Rode, com a saída inteira num arquivo:
 
 ```bash
-npm run test:postgres > /private/tmp/claude-501/s/742447301000/scratchpad/t7-1-red.log 2>&1; grep -nE "^not ok|kanban.moveMany" /private/tmp/claude-501/s/742447301000/scratchpad/t7-1-red.log
+npm run test:postgres > /tmp/t7-1-red.log 2>&1; grep -nE "^not ok|kanban.moveMany" /tmp/t7-1-red.log
 ```
 
 Esperado: `not ok` só no teste novo, com `kanban.moveMany is not a function`. As falhas instáveis listadas nas
@@ -393,7 +393,7 @@ de contagem do chamado nº 6 (mover ≤ 9) continua valendo sem mudança.
 - [ ] **Passo 7: rodar e ver o teste passar**
 
 ```bash
-npm run test:postgres > /private/tmp/claude-501/s/742447301000/scratchpad/t7-1-green.log 2>&1; grep -nE "^not ok|^# (tests|pass|fail)" /private/tmp/claude-501/s/742447301000/scratchpad/t7-1-green.log
+npm run test:postgres > /tmp/t7-1-green.log 2>&1; grep -nE "^not ok|^# (tests|pass|fail)" /tmp/t7-1-green.log
 ```
 
 Esperado:
@@ -480,7 +480,7 @@ test('finalizar partes em grupo: as partes e a mãe concluem, tudo ou nada (cham
 - [ ] **Passo 2: rodar e ver o teste falhar**
 
 ```bash
-npm run test:postgres > /private/tmp/claude-501/s/742447301000/scratchpad/t7-2-red.log 2>&1; grep -nE "^not ok|kanban.finishMany" /private/tmp/claude-501/s/742447301000/scratchpad/t7-2-red.log
+npm run test:postgres > /tmp/t7-2-red.log 2>&1; grep -nE "^not ok|kanban.finishMany" /tmp/t7-2-red.log
 ```
 
 Esperado: `not ok` só no teste novo, com `kanban.finishMany is not a function`.
@@ -566,7 +566,7 @@ inteiro, da linha `async finish(` até o `},` antes de `async pause(`, por:
 - [ ] **Passo 5: rodar e ver o teste passar**
 
 ```bash
-npm run test:postgres > /private/tmp/claude-501/s/742447301000/scratchpad/t7-2-green.log 2>&1; grep -nE "^not ok|^# (tests|pass|fail)" /private/tmp/claude-501/s/742447301000/scratchpad/t7-2-green.log
+npm run test:postgres > /tmp/t7-2-green.log 2>&1; grep -nE "^not ok|^# (tests|pass|fail)" /tmp/t7-2-green.log
 ```
 
 Esperado:
