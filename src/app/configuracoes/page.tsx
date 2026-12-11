@@ -18,6 +18,8 @@ import { useToast } from '@/hooks/use-toast';
 import { getUsers, addUser, deleteUser, updateUserRole, setUserActive, resetUserPassword } from '@/services/user-service';
 import type { AdminActionResult } from '@/server/access/admin-action';
 import { loadAppSettings, saveAppSettings } from '@/services/app-settings-service';
+import { getEngineering } from '@/services/engineering-service';
+import { workerLinks, type WorkerLink } from './worker-links';
 import type { User } from '@/types/user';
 import { pagePermissions as defaultPagePermissions, availableRoles, FIXED_ACCESS_ROLES } from "@/lib/permissions";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -32,6 +34,8 @@ function UsersPageContent() {
     const [newCredential, setNewCredential] = React.useState<{ email: string; password: string } | null>(null);
     const [permissions, setPermissions] = React.useState(defaultPagePermissions);
     const [inactivePages, setInactivePages] = React.useState<string[]>([]);
+    // Vínculo de cada login com um funcionário e as equipes que ele lidera (chamados nº 3 e 4).
+    const [links, setLinks] = React.useState<Map<string, WorkerLink>>(new Map());
 
     const [isLoading, setIsLoading] = React.useState(true);
     const [isFormOpen, setIsFormOpen] = React.useState(false);
@@ -47,6 +51,8 @@ function UsersPageContent() {
 
     const fetchInitialData = React.useCallback(async () => {
         setIsLoading(true);
+        // Leitura à parte: se a Engenharia falhar, a coluna fica com "—" e o resto da página funciona.
+        getEngineering().then(snapshot => setLinks(workerLinks(snapshot))).catch(() => setLinks(new Map()));
         try {
             const [userList, appSettings] = await Promise.all([
                 getUsers(),
@@ -278,7 +284,7 @@ function UsersPageContent() {
            <Card>
                 <CardHeader>
                     <CardTitle className="flex items-center gap-2"><Lock /> Permissões por Função</CardTitle>
-                    <CardDescription>Defina o que cada função pode ver e fazer no sistema. Administradores acessam todas as páginas ativas. Produção (contas de crachá) vê só o quadro de OPs, o perfil e os próprios reportes, e não muda aqui.</CardDescription>
+                    <CardDescription>Defina o que cada função pode ver e fazer no sistema. Administradores acessam todas as páginas ativas. Produção (contas de crachá) vê só o quadro de OPs, o perfil e os próprios reportes, e não muda aqui. Os botões do Kanban de OPs não vêm daqui: quem move, inicia e finaliza é decidido pelo vínculo com o funcionário e pela liderança das equipes, em Engenharia.</CardDescription>
                 </CardHeader>
                 <CardContent>
                     <div className="rounded-md border overflow-auto">
@@ -393,6 +399,7 @@ function UsersPageContent() {
                                     <TableHead>Nome</TableHead>
                                     <TableHead>Email</TableHead>
                                     <TableHead>Função</TableHead>
+                                    <TableHead>Funcionário</TableHead>
                                     <TableHead>Ativo</TableHead>
                                     <TableHead className="text-right">Ações</TableHead>
                                 </TableRow>
@@ -400,7 +407,7 @@ function UsersPageContent() {
                             <TableBody>
                                 {isLoading ? (
                                     <TableRow>
-                                        <TableCell colSpan={5} className="h-24 text-center">
+                                        <TableCell colSpan={6} className="h-24 text-center">
                                             <Loader2 className="mx-auto h-6 w-6 animate-spin" />
                                         </TableCell>
                                     </TableRow>
@@ -447,6 +454,18 @@ function UsersPageContent() {
                                                     </Select>
                                                 </TableCell>
                                                 <TableCell>
+                                                    {(() => {
+                                                        const link = links.get(user.id);
+                                                        if (!link) return <span className="text-muted-foreground">—</span>;
+                                                        return (
+                                                            <div className="text-sm">
+                                                                <div>{link.workerName}{!link.active && <span className="text-muted-foreground"> (inativo)</span>}</div>
+                                                                {link.leads.length > 0 && <div className="text-xs text-muted-foreground">Líder de: {link.leads.join(', ')}</div>}
+                                                            </div>
+                                                        );
+                                                    })()}
+                                                </TableCell>
+                                                <TableCell>
                                                     <Switch
                                                         aria-label={`Acesso ativo de ${user.name}`}
                                                         checked={user.active !== false}
@@ -486,7 +505,7 @@ function UsersPageContent() {
                                     })
                                 ) : (
                                      <TableRow>
-                                        <TableCell colSpan={5} className="h-24 text-center">
+                                        <TableCell colSpan={6} className="h-24 text-center">
                                             Nenhum usuário cadastrado.
                                         </TableCell>
                                     </TableRow>
