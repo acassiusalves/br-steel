@@ -1146,7 +1146,7 @@ test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado 
   // Autorização antes do crachá (chamado nº 6): quem não lidera a fase é recusado mesmo com crachá inexistente.
   const firstOfAb = [a.id, b.id].sort()[0];
   await assert.rejects(kanban.moveMany([a.id, b.id], cortar.phase_id, semEquipe, 'CRACHA-INEXISTENTE'),
-    { message: new RegExp(`^OP ${await label(firstOfAb)}: Só o líder da equipe desta fase pode passar o card adiante\\. Nada foi gravado\\.$`) });
+    { message: new RegExp(`^OP ${await label(firstOfAb)}: (Só o líder da equipe .+ passa este card|Só o líder das equipes .+ passa este card|Nenhuma equipe com líder cuida desta fase\\. O administrador cadastra a equipe em Engenharia > Equipes)\\. Nada foi gravado\\.$`) });
 
   // Três partes com um crachá: as três OS começam com o funcionário, cada card com o seu evento e as suas auditorias.
   await kanban.moveMany([a.id, b.id, c.id], cortar.phase_id, asAdmin, 'G-01');

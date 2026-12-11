@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf, type KanbanOrder, type KanbanStep, type KanbanTeam,
+  closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, leaderOnlyMessage, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf, type KanbanOrder, type KanbanStep, type KanbanTeam,
 } from '@/lib/pcp/kanban-rules';
 
 // Roteiro do ralo: Check Corte → Dobrar → Check Dobra, cada operação na sua fase.
@@ -12,8 +12,8 @@ const order = (over: Partial<KanbanOrder> = {}, steps?: KanbanStep[]): KanbanOrd
 });
 // Equipe Dobra: líder conferente com dois dobradores; o conferente também lidera os checks.
 const teams: KanbanTeam[] = [
-  { leaderId: 'lider', memberIds: ['lider', 'dobrador1', 'dobrador2'], operationIds: ['op-s2'] },
-  { leaderId: 'lider', memberIds: ['lider'], operationIds: ['op-s1', 'op-s3'] },
+  { name: 'Dobra', leaderId: 'lider', memberIds: ['lider', 'dobrador1', 'dobrador2'], operationIds: ['op-s2'] },
+  { name: 'Conferência', leaderId: 'lider', memberIds: ['lider'], operationIds: ['op-s1', 'op-s3'] },
 ];
 const lider = { isAdmin: false, workerId: 'lider' };
 const dobrador = { isAdmin: false, workerId: 'dobrador1' };
@@ -249,5 +249,37 @@ describe('coluna de espera (chamado nº 10)', () => {
     expect(waitStepOf(aberta, 'F-check-corte', false)).toBeUndefined();
     const feita = order({ status: 'produzindo', phaseId: 'F-check-corte' }, [step('s1', 'F-check-corte', 0, 'executada', 'lider')]);
     expect(waitStepOf(feita, 'F-check-corte', true)).toBeUndefined();
+  });
+});
+
+describe('frase de quem não lidera a fase (chamados nº 3 e 4)', () => {
+  it('cita a equipe que passa o card', () => {
+    expect(moveError(order(), 'F-check-corte', dobrador, teams)).toBe('Só o líder da equipe Conferência passa este card.');
+  });
+  it('cita as equipes em ordem alfabética quando há mais de uma', () => {
+    const duas: KanbanTeam[] = [...teams, { name: 'Acabamento', leaderId: 'outro', memberIds: ['outro'], operationIds: ['op-s1'] }];
+    expect(moveError(order(), 'F-check-corte', dobrador, duas)).toBe('Só o líder das equipes Acabamento ou Conferência passa este card.');
+    const tres: KanbanTeam[] = [...duas, { name: 'Brunimento', leaderId: 'outro', memberIds: ['outro'], operationIds: ['op-s1'] }];
+    expect(leaderOnlyMessage(tres, 'op-s1')).toBe('Só o líder das equipes Acabamento, Brunimento ou Conferência passa este card.');
+  });
+  it('não repete o nome de duas equipes iguais e ignora equipe sem líder', () => {
+    const repetida: KanbanTeam[] = [
+      { name: 'Conferência', leaderId: 'lider', memberIds: [], operationIds: ['op-s1'] },
+      { name: 'Conferência', leaderId: 'outro', memberIds: [], operationIds: ['op-s1'] },
+      { name: 'Sem líder', leaderId: null, memberIds: [], operationIds: ['op-s1'] },
+    ];
+    expect(leaderOnlyMessage(repetida, 'op-s1')).toBe('Só o líder da equipe Conferência passa este card.');
+  });
+  it('avisa quando nenhuma equipe com líder cuida da fase', () => {
+    const semLider: KanbanTeam[] = [{ name: 'Conferência', leaderId: null, memberIds: [], operationIds: ['op-s1'] }];
+    expect(moveError(order(), 'F-check-corte', dobrador, semLider))
+      .toBe('Nenhuma equipe com líder cuida desta fase. O administrador cadastra a equipe em Engenharia > Equipes.');
+    expect(leaderOnlyMessage(teams, null))
+      .toBe('Nenhuma equipe com líder cuida desta fase. O administrador cadastra a equipe em Engenharia > Equipes.');
+  });
+  it('o movimento repetido recusa com a mesma frase', () => {
+    const naDobra = order({ status: 'produzindo', phaseId: 'F-dobra' },
+      [step('s1', 'F-check-corte', 0, 'executada', 'lider'), step('s2', 'F-dobra', 1, 'em_execucao', 'dobrador1'), step('s3', 'F-check-dobra', 2)]);
+    expect(repeatedMoveError(naDobra, 'F-dobra', dobrador, teams)).toBe('Só o líder da equipe Conferência passa este card.');
   });
 });

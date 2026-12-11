@@ -36,17 +36,17 @@ async function loadPeople(db: Queryable, actor: BoardActor) {
   const row = (await db.query(`select
       coalesce((select json_agg(json_build_object('id', w.id, 'name', w.name, 'badge', w.badge, 'active', w.active, 'user_id', w.user_id))
         from brsteel_pcp.workers w), '[]') workers,
-      coalesce((select json_agg(json_build_object('leader_id', t.leader_id,
+      coalesce((select json_agg(json_build_object('name', t.name, 'leader_id', t.leader_id,
           'member_ids', coalesce((select json_agg(m.worker_id) from brsteel_pcp.work_team_members m where m.team_id = t.id), '[]'),
           'operation_ids', coalesce((select json_agg(o.operation_id) from brsteel_pcp.work_team_operations o where o.team_id = t.id), '[]')))
         from brsteel_pcp.work_teams t where t.status = 'aberto'), '[]') teams,
       coalesce((select json_agg(json_build_object('worker_id', x.worker_id, 'operation_id', x.operation_id))
         from brsteel_pcp.worker_operations x), '[]') worker_ops`)).rows[0] as {
-    workers: Row[]; teams: { leader_id: string | null; member_ids: string[]; operation_ids: string[] }[];
+    workers: Row[]; teams: { name: string; leader_id: string | null; member_ids: string[]; operation_ids: string[] }[];
     worker_ops: { worker_id: string; operation_id: string }[];
   };
   const workers = row.workers;
-  const teams: KanbanTeam[] = row.teams.map(t => ({
+  const teams: KanbanTeam[] = row.teams.map(t => ({ name: String(t.name),
     leaderId: t.leader_id ?? null, memberIds: t.member_ids.map(String), operationIds: t.operation_ids.map(String) }));
   const workerOps = new Map<string, string[]>();
   for (const r of row.worker_ops) workerOps.set(String(r.worker_id), [...(workerOps.get(String(r.worker_id)) ?? []), String(r.operation_id)]);
