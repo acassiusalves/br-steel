@@ -66,7 +66,7 @@ function LoginForm() {
         if (result.mustChangePassword) {
             router.push(next ? `/perfil?next=${encodeURIComponent(next)}` : '/perfil');
         } else {
-            router.push(next || homePath(result.role));
+            router.push(next || homePath(result.role, result.permissions, result.inactivePages));
         }
 
     } catch (error: any) {

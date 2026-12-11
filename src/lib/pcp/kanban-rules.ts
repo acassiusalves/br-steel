@@ -24,7 +24,7 @@ export type KanbanOrder = {
 };
 /** Partes de uma OP. Abertas são as que ainda estão em "A produzir", em produção ou suspensas. */
 export type PartsCount = { total: number; open: number; concluded: number };
-export type KanbanTeam = { leaderId: string | null; memberIds: string[]; operationIds: string[] };
+export type KanbanTeam = { name: string; leaderId: string | null; memberIds: string[]; operationIds: string[] };
 /** O usuário logado: administrador age como gestão; os demais agem pelo funcionário vinculado. */
 export type KanbanActor = { isAdmin: boolean; workerId: string | null };
 
@@ -89,6 +89,19 @@ const leadsOperation = (actor: KanbanActor, teams: readonly KanbanTeam[], operat
 const leadsWorker = (actor: KanbanActor, teams: readonly KanbanTeam[], operationId: string, workerId: string) =>
   actor.workerId !== null && teams.some(t => t.leaderId === actor.workerId && t.operationIds.includes(operationId) && t.memberIds.includes(workerId));
 
+/**
+ * Recusa de quem não lidera a fase (chamados nº 3 e 4): cita as equipes abertas com líder que cuidam da operação,
+ * para o quadro dizer quem passa o card em vez de só esconder o botão.
+ */
+export function leaderOnlyMessage(teams: readonly KanbanTeam[], operationId: string | null): string {
+  const names = operationId === null ? [] : [...new Set(teams
+    .filter(t => t.leaderId !== null && t.operationIds.includes(operationId))
+    .map(t => t.name))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  if (names.length === 0) return 'Nenhuma equipe com líder cuida desta fase. O administrador cadastra a equipe em Engenharia > Equipes.';
+  if (names.length === 1) return `Só o líder da equipe ${names[0]} passa este card.`;
+  return `Só o líder das equipes ${names.slice(0, -1).join(', ')} ou ${names.at(-1)} passa este card.`;
+}
+
 /** OP-mãe de corte: o pulmão de peças cortadas. Só as partes passam pelo Corte; a mãe não anda pelo quadro (chamado nº 9). */
 export function isCorteMother(order: KanbanOrder): boolean {
   return order.kind === 'corte' && (order.parts?.total ?? 0) > 0;
@@ -111,7 +124,7 @@ export function moveError(order: KanbanOrder, target: string, actor: KanbanActor
   // Saindo de uma fase, quem passa adiante é o líder dela; saindo de "A produzir", o líder da fase de destino.
   const reference = currentStep(order) ?? nextPendingStep(order);
   if (!reference || !leadsOperation(actor, teams, reference.operationId)) {
-    return 'Só o líder da equipe desta fase pode passar o card adiante.';
+    return leaderOnlyMessage(teams, reference?.operationId ?? null);
   }
   return null;
 }
@@ -144,7 +157,7 @@ function moveReference(order: KanbanOrder, target: string): KanbanStep | null {
 export function repeatedMoveError(order: KanbanOrder, target: string, actor: KanbanActor, teams: readonly KanbanTeam[]): string | null {
   if (actor.isAdmin) return null;
   const reference = moveReference(order, target);
-  return reference && leadsOperation(actor, teams, reference.operationId) ? null : 'Só o líder da equipe desta fase pode passar o card adiante.';
+  return reference && leadsOperation(actor, teams, reference.operationId) ? null : leaderOnlyMessage(teams, reference?.operationId ?? null);
 }
 
 /**

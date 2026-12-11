@@ -313,6 +313,11 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   let c = await card();
   assert.equal(c.column, 'a_produzir');
   assert.equal(c.allowed.moveTo, check.phaseId);
+  // Chamados nº 3 e 4: quem não lidera a fase vê o motivo no lugar do botão; quem lidera, não.
+  assert.equal(c.allowed.moveBlocked, null);
+  const seenByOutsider = (await kanban.board(outsider)).data.cards.find(x => x.id === orderId)!;
+  assert.equal(seenByOutsider.allowed.moveTo, null);
+  assert.match(seenByOutsider.allowed.moveBlocked ?? '', /^Só o líder (da equipe|das equipes) .*Equipe K.* passa este card\.$/);
   await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
   const beforeMove = counted.count();
   await countedKanban.move(orderId, check.phaseId, asLider);
@@ -1146,7 +1151,7 @@ test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado 
   // Autorização antes do crachá (chamado nº 6): quem não lidera a fase é recusado mesmo com crachá inexistente.
   const firstOfAb = [a.id, b.id].sort()[0];
   await assert.rejects(kanban.moveMany([a.id, b.id], cortar.phase_id, semEquipe, 'CRACHA-INEXISTENTE'),
-    { message: new RegExp(`^OP ${await label(firstOfAb)}: Só o líder da equipe desta fase pode passar o card adiante\\. Nada foi gravado\\.$`) });
+    { message: new RegExp(`^OP ${await label(firstOfAb)}: (Só o líder da equipe .+ passa este card|Só o líder das equipes .+ passa este card|Nenhuma equipe com líder cuida desta fase\\. O administrador cadastra a equipe em Engenharia > Equipes)\\. Nada foi gravado\\.$`) });
 
   // Três partes com um crachá: as três OS começam com o funcionário, cada card com o seu evento e as suas auditorias.
   await kanban.moveMany([a.id, b.id, c.id], cortar.phase_id, asAdmin, 'G-01');

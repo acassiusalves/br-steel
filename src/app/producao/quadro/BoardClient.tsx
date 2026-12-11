@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Image from 'next/image';
-import { ArrowRight, ChevronDown, ChevronUp, Flame, IdCard, Loader2, LogOut, Pause, Play, Search, Square, Trash2 } from 'lucide-react';
+import { ArrowRight, ChevronDown, ChevronUp, Flame, IdCard, Loader2, Lock, LogOut, Pause, Play, Search, Square, Trash2 } from 'lucide-react';
 import DashboardLayout from '@/components/dashboard-layout';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
@@ -10,6 +10,7 @@ import { subscribeOperation } from '@/lib/operation-client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -122,6 +123,11 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose, sel
           {busy === `move-${card.id}` ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
             : asksBadge(card.allowed.moveTo) ? <IdCard className="mr-1 h-3 w-3" /> : <ArrowRight className="mr-1 h-3 w-3" />}Passar para {columnName(card.allowed.moveTo)}
         </Button>
+      )}
+      {!card.allowed.moveTo && card.allowed.moveBlocked && (
+        <p className="flex items-start gap-1 text-xs text-muted-foreground">
+          <Lock className="mt-0.5 h-3 w-3 shrink-0" />{card.allowed.moveBlocked}
+        </p>
       )}
       {card.allowed.setUrgent && (
         <Button size="sm" variant="ghost" className="h-7 w-full text-xs" disabled={busy !== null}
@@ -280,8 +286,8 @@ export default function BoardClient() {
           <div>
             <h1 className="text-2xl font-semibold">Kanban de OPs</h1>
             <p className="text-sm text-muted-foreground">
-              {board.actorWorker ? <>Você age como <strong>{board.actorWorker.name}</strong>.</> : 'Seu usuário não está vinculado a um funcionário: só administradores agem sem vínculo.'}
-              {' '}O card só passa de fase quando a OS terminou, e quem passa é o líder da fase. Nas colunas de operação, o card entra com o crachá de quem executa. Ao finalizar a última OS, a OP vai sozinha para Concluído.
+              {board.actorWorker && <>Você age como <strong>{board.actorWorker.name}</strong>.{' '}</>}
+              O card só passa de fase quando a OS terminou, e quem passa é o líder da fase. Nas colunas de operação, o card entra com o crachá de quem executa. Ao finalizar a última OS, a OP vai sozinha para Concluído.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -294,6 +300,14 @@ export default function BoardClient() {
             )}
           </div>
         </div>
+        {!board.actorWorker && user?.role !== 'Administrador' && (
+          // Chamados nº 3 e 4: sem vínculo, o quadro não mostra botões; o aviso diz por quê e onde resolver.
+          <Alert>
+            <AlertDescription>
+              Seu usuário não está vinculado a um funcionário, por isso o quadro não mostra botões para você. O administrador faz o vínculo em Engenharia &gt; Funcionários.
+            </AlertDescription>
+          </Alert>
+        )}
         <div className="flex gap-3 overflow-x-auto pb-3">
           {board.columns.map(column => {
             const inColumn = cards.filter(c => c.column === column.key);

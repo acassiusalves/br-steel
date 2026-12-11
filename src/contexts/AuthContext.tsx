@@ -11,7 +11,7 @@ interface AuthContextType {
     isAuthenticated: boolean;
     isLoading: boolean;
     /** `badge`: entra pelo código do crachá em vez do e-mail. */
-    login: (identifier: string, password: string, kind?: 'email' | 'badge') => Promise<{ success: boolean; mustChangePassword?: boolean; role?: string; error?: string }>;
+    login: (identifier: string, password: string, kind?: 'email' | 'badge') => Promise<{ success: boolean; mustChangePassword?: boolean; role?: string; permissions?: Record<string, string[]>; inactivePages?: string[]; error?: string }>;
     /** Encerra a sessão; a promessa resolve quando o servidor apagou o cookie (ou a chamada falhou). */
     logout: () => Promise<void>;
     refreshPermissions: () => Promise<void>;
@@ -80,7 +80,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem(STORAGE_KEYS.inactivePages, JSON.stringify(inactive));
     };
 
-    const login = useCallback(async (identifier: string, password: string, kind: 'email' | 'badge' = 'email'): Promise<{ success: boolean; mustChangePassword?: boolean; role?: string; error?: string }> => {
+    const login = useCallback(async (identifier: string, password: string, kind: 'email' | 'badge' = 'email'): Promise<{ success: boolean; mustChangePassword?: boolean; role?: string; permissions?: Record<string, string[]>; inactivePages?: string[]; error?: string }> => {
         try {
             const response = await fetch('/api/auth/login', {
                 method: 'POST',
@@ -105,6 +105,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 success: true,
                 mustChangePassword: data.user?.mustChangePassword,
                 role: data.user?.role,
+                // A tela inicial depende das permissões do papel (chamados nº 3 e 4).
+                permissions: data.permissions || pagePermissions,
+                inactivePages: data.inactivePages || [],
             };
         } catch (error) {
             console.error('Erro no login:', error);

@@ -36,17 +36,17 @@ async function loadPeople(db: Queryable, actor: BoardActor) {
   const row = (await db.query(`select
       coalesce((select json_agg(json_build_object('id', w.id, 'name', w.name, 'badge', w.badge, 'active', w.active, 'user_id', w.user_id))
         from brsteel_pcp.workers w), '[]') workers,
-      coalesce((select json_agg(json_build_object('leader_id', t.leader_id,
+      coalesce((select json_agg(json_build_object('name', t.name, 'leader_id', t.leader_id,
           'member_ids', coalesce((select json_agg(m.worker_id) from brsteel_pcp.work_team_members m where m.team_id = t.id), '[]'),
           'operation_ids', coalesce((select json_agg(o.operation_id) from brsteel_pcp.work_team_operations o where o.team_id = t.id), '[]')))
         from brsteel_pcp.work_teams t where t.status = 'aberto'), '[]') teams,
       coalesce((select json_agg(json_build_object('worker_id', x.worker_id, 'operation_id', x.operation_id))
         from brsteel_pcp.worker_operations x), '[]') worker_ops`)).rows[0] as {
-    workers: Row[]; teams: { leader_id: string | null; member_ids: string[]; operation_ids: string[] }[];
+    workers: Row[]; teams: { name: string; leader_id: string | null; member_ids: string[]; operation_ids: string[] }[];
     worker_ops: { worker_id: string; operation_id: string }[];
   };
   const workers = row.workers;
-  const teams: KanbanTeam[] = row.teams.map(t => ({
+  const teams: KanbanTeam[] = row.teams.map(t => ({ name: String(t.name),
     leaderId: t.leader_id ?? null, memberIds: t.member_ids.map(String), operationIds: t.operation_ids.map(String) }));
   const workerOps = new Map<string, string[]>();
   for (const r of row.worker_ops) workerOps.set(String(r.worker_id), [...(workerOps.get(String(r.worker_id)) ?? []), String(r.operation_id)]);
@@ -328,6 +328,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
               paused: pauses.some(p => p.step_id === s.id && !p.resumed_at), waiting: Boolean(s.waiting) })),
           };
           const target = nextColumn(state);
+          // Chamados nº 3 e 4: a recusa vira o motivo mostrado no card, em vez de só esconder o botão.
+          const moveRefusal = target ? moveError(state, target, people.kanbanActor, people.teams) : null;
           const startable = state.steps.find(s => s.phaseId === state.phaseId && s.status === 'aberto');
           const eligible = startable ? people.workers.filter(w => !startError(state, startable.id, String(w.id),
             people.workerOps.get(String(w.id)) ?? [], Boolean(w.active), people.kanbanActor, people.teams)) : [];
@@ -359,7 +361,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
             totals: { runMinutes: boardSteps.reduce((n, t) => n + (t.runMinutes ?? 0), 0), waitMinutes: boardSteps.reduce((n, t) => n + (t.waitMinutes ?? 0) + t.pausedMinutes, 0) },
             losses: losses.filter(l => l.order_id === o.id).map(l => ({ quantity: Number(l.quantity), reason: String(l.reason), notes: (l.notes as string) ?? null, createdAt: iso(l.created_at)! })),
             allowed: {
-              moveTo: target && !moveError(state, target, people.kanbanActor, people.teams) ? target : null,
+              moveTo: target && !moveRefusal ? target : null,
+              moveBlocked: moveRefusal,
               start: startable && eligible.length ? { stepId: startable.id, workers: eligible.map(w => ({ id: String(w.id), name: String(w.name) })) } : null,
               finishStepId: running && !finishError(state, running.id, people.kanbanActor, people.teams, 0) ? running.id : null,
               pauseStepId: running && !pauseError(state, running.id, true, people.kanbanActor, people.teams) ? running.id : null,
