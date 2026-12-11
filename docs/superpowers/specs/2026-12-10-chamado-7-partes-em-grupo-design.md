@@ -64,6 +64,8 @@ O `KanbanRepository` ganha dois métodos:
   - o crachá.
 - **Ordem fixa de trava.** Os cards são carregados com `loadOrder(…, true)` em ordem de `id`, para dois líderes
   agindo ao mesmo tempo não se travarem.
+- **Ids sem diferenciar maiúsculas.** O banco trata `A` e `a` como a mesma OP, então a lista é comparada (repetida) e
+  carregada em minúsculas. O limite de 100 vem de uma constante só, `GROUP_LIMIT`, em `kanban-rules.ts`.
 - **`moveMany`, nesta ordem:**
   1. Confere `moveError` de todos os cards antes de olhar o crachá. É a regra do nº 6: autorização antes de qualquer
      consulta ao crachá.
@@ -112,12 +114,15 @@ O serviço `src/services/production-kanban-service.ts` ganha `moveCards(orderIds
     do crachá, com o título "Passar N partes para {coluna}" e o botão "Passar e iniciar";
   - "Finalizar N", quando todas as selecionadas podem ser finalizadas. Abre uma confirmação: "Finalizar a OS de N
     partes, sem perda? A parte que teve perda deve ser finalizada sozinha, com o motivo."
+  - Com 100 marcadas ou mais, a barra avisa "No máximo 100 por vez". Acima de 100, os botões somem até o líder
+    desmarcar.
 - **Regra pura dos botões.** Uma função em `src/app/producao/quadro/board-selection.ts`,
   `groupActions(board, column, selectedIds)`, devolve:
   - `selected`: os ids marcados que ainda estão na coluna e ainda têm uma ação de grupo;
   - `moveTo`: a coluna de destino comum que pede crachá, ou `null`;
-  - `finish`: se todas as selecionadas podem ser finalizadas.
-- **Avisos:**
+  - `finish`: se todas as selecionadas podem ser finalizadas;
+  - `overLimit`: se há mais de 100 marcadas. Com `overLimit`, `moveTo` é `null` e `finish` é `false`.
+- **Avisos:** usam singular ou plural conforme o número ("1 parte passada", "2 partes passadas").
   - passar dá certo: "N partes passadas para {coluna} e OS iniciadas.";
   - finalizar dá certo: "N OS finalizadas e M partes concluídas.", contando no quadro devolvido as que foram para
     Concluído;

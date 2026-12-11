@@ -28,6 +28,9 @@ export type KanbanTeam = { leaderId: string | null; memberIds: string[]; operati
 /** O usuário logado: administrador age como gestão; os demais agem pelo funcionário vinculado. */
 export type KanbanActor = { isAdmin: boolean; workerId: string | null };
 
+/** Até quantas OPs uma ação em grupo leva de uma vez (chamado nº 7). */
+export const GROUP_LIMIT = 100;
+
 export const DONE = 'concluido';
 export const TODO = 'a_produzir';
 

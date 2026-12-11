@@ -10,6 +10,8 @@ const ctx: AccessContext = {
   capabilities: ['producao:read', 'producao:write'], permissions: pagePermissions, inactivePages: [],
 };
 const ORDER = '11111111-1111-4111-8111-111111111111';
+// Com letras, para a variante em maiúsculas ser outro texto.
+const ORDER_HEX = 'abcdefab-abcd-4bcd-8bcd-abcdefabcdef';
 const STEP = '22222222-2222-4222-8222-222222222222';
 const PHASE = '33333333-3333-4333-8333-333333333333';
 const WORKER = '44444444-4444-4444-8444-444444444444';
@@ -78,6 +80,7 @@ describe('Kanban de OPs: ações em grupo (chamado nº 7)', () => {
     await expect(ops.moveMany(ctx, { orderIds: [], target: PHASE, badge: 'K-01' })).rejects.toThrow();
     await expect(ops.moveMany(ctx, { orderIds: ids(101), target: PHASE, badge: 'K-01' })).rejects.toThrow();
     await expect(ops.moveMany(ctx, { orderIds: [ORDER, ORDER], target: PHASE, badge: 'K-01' })).rejects.toThrow('mais de uma vez');
+    await expect(ops.moveMany(ctx, { orderIds: [ORDER_HEX, ORDER_HEX.toUpperCase()], target: PHASE, badge: 'K-01' })).rejects.toThrow('mais de uma vez');
     expect(calls).toEqual([]);
     await ops.moveMany(ctx, { orderIds: ids(100), target: PHASE, badge: 'K-01' });
     expect(calls).toEqual(['moveMany', 'board']);
@@ -89,6 +92,7 @@ describe('Kanban de OPs: ações em grupo (chamado nº 7)', () => {
     await expect(ops.finishMany(ctx, { items: [] })).rejects.toThrow();
     await expect(ops.finishMany(ctx, { items: ids(101).map(orderId => ({ orderId, stepId: STEP })) })).rejects.toThrow();
     await expect(ops.finishMany(ctx, { items: [{ orderId: ORDER, stepId: STEP }, { orderId: ORDER, stepId: STEP2 }] })).rejects.toThrow('mais de uma vez');
+    await expect(ops.finishMany(ctx, { items: [{ orderId: ORDER_HEX, stepId: STEP }, { orderId: ORDER_HEX.toUpperCase(), stepId: STEP2 }] })).rejects.toThrow('mais de uma vez');
     expect(calls).toEqual([]);
   });
 
@@ -96,6 +100,7 @@ describe('Kanban de OPs: ações em grupo (chamado nº 7)', () => {
     const { repository, calls } = fakeRepository();
     const readOnly = { ...ctx, capabilities: ['producao:read'] as AccessContext['capabilities'] };
     await expect(createKanbanOperations(repository).moveMany(readOnly, { orderIds: [ORDER], target: PHASE, badge: 'K-01' })).rejects.toThrow();
+    await expect(createKanbanOperations(repository).finishMany(readOnly, { items: [{ orderId: ORDER, stepId: STEP }] })).rejects.toThrow();
     expect(calls).toEqual([]);
   });
 });

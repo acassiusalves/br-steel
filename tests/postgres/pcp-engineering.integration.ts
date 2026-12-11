@@ -1175,6 +1175,7 @@ test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado 
   // Lista com OP repetida ou com mais de 100 OPs: recusada antes de qualquer gravação.
   await assert.rejects(kanban.moveMany([e.id, e.id], cortar.phase_id, asAdmin, 'G-01'), /mais de uma vez/);
   await assert.rejects(kanban.moveMany(Array.from({ length: 101 }, () => crypto.randomUUID()), cortar.phase_id, asAdmin, 'G-01'), /no máximo 100/);
+  await assert.rejects(kanban.moveMany([e.id, e.id.toUpperCase()], cortar.phase_id, asAdmin, 'G-01'), /mais de uma vez/);
   assert.equal(await events(e.id, 'move'), 0);
 });
 
@@ -1210,4 +1211,5 @@ test('finalizar partes em grupo: as partes e a mãe concluem, tudo ou nada (cham
   assert.equal(await events(motherId, 'move'), 1);
 
   await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id, stepId: first.stepId }], asAdmin), /mais de uma vez/);
+  await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id.toUpperCase(), stepId: first.stepId }], asAdmin), /mais de uma vez/);
 });

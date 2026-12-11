@@ -18,7 +18,7 @@ import * as svc from '@/services/production-kanban-service';
 import { formatMinutes } from '@/lib/pcp/business-time';
 import type { Board, BoardCard, BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
 import { finishToast, newerSnapshot } from './board-snapshot';
-import { groupActions, groupFinishToast, groupable, selectAll } from './board-selection';
+import { GROUP_LIMIT, groupActions, groupFinishToast, groupMoveToast, groupable, plural, selectAll } from './board-selection';
 
 const STEP_STYLE: Record<string, string> = {
   executada: 'bg-green-100 text-green-800 border-green-200 dark:bg-green-950 dark:text-green-200',
@@ -242,7 +242,7 @@ export default function BoardClient() {
     // Deu certo ou não, a seleção é limpa: na recusa, a tela recarrega o quadro e o líder marca de novo.
     act('group-move', async () => {
       try { return await svc.moveCards(ids, target, badge.trim()); } finally { setGroupMoving(null); clearSelection(); }
-    }, `${ids.length} partes passadas para ${name} e OS iniciadas.`);
+    }, groupMoveToast(ids.length, name));
   };
   const confirmGroupFinish = () => {
     if (!groupFinishing) return;
@@ -306,12 +306,15 @@ export default function BoardClient() {
                 {group && group.selected.length > 0 && (
                   <div className="space-y-1 rounded-md border bg-card p-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium">{group.selected.length} selecionadas</span>
+                      <span className="font-medium">{plural(group.selected.length, 'selecionada', 'selecionadas')}</span>
                       <span className="flex gap-2">
                         <button type="button" className="underline" onClick={() => setSelection({ column: column.key, ids: selectAll(visible, column.key) })}>Selecionar todas</button>
                         <button type="button" className="underline" onClick={clearSelection}>Limpar</button>
                       </span>
                     </div>
+                    {group.selected.length >= GROUP_LIMIT && (
+                      <p className="text-amber-700 dark:text-amber-300">No máximo {GROUP_LIMIT} por vez{group.overLimit ? ': desmarque algumas.' : '.'}</p>
+                    )}
                     {group.moveTo && (
                       <Button size="sm" className="h-8 w-full" disabled={busy !== null} onClick={() => openGroupMove(group.selected, group.moveTo!)}>
                         <IdCard className="mr-1 h-3 w-3" />Passar {group.selected.length} para {board.columns.find(c => c.key === group.moveTo)?.name}
@@ -377,7 +380,7 @@ export default function BoardClient() {
 
       <Dialog open={groupMoving !== null} onOpenChange={o => !o && setGroupMoving(null)}>
         <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>Passar {groupMoving?.ids.length ?? 0} partes para {groupMoving ? board.columns.find(c => c.key === groupMoving.target)?.name : ''}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Passar {plural(groupMoving?.ids.length ?? 0, 'parte', 'partes')} para {groupMoving ? board.columns.find(c => c.key === groupMoving.target)?.name : ''}</DialogTitle></DialogHeader>
           <form className="space-y-2" onSubmit={e => { e.preventDefault(); confirmGroupMove(); }}>
             <Label htmlFor="group-move-badge">Crachá de quem vai executar</Label>
             <Input id="group-move-badge" autoFocus autoComplete="off" placeholder="Bipe ou digite o crachá" value={badge} onChange={e => setBadge(e.target.value)} />
@@ -392,7 +395,7 @@ export default function BoardClient() {
 
       <Dialog open={groupFinishing !== null} onOpenChange={o => !o && setGroupFinishing(null)}>
         <DialogContent className="max-w-sm">
-          <DialogHeader><DialogTitle>Finalizar a OS de {groupFinishing?.length ?? 0} partes, sem perda?</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Finalizar a OS de {plural(groupFinishing?.length ?? 0, 'parte', 'partes')}, sem perda?</DialogTitle></DialogHeader>
           <p className="text-sm text-muted-foreground">A parte que teve perda deve ser finalizada sozinha, com o motivo. Se alguma for recusada, nenhuma é finalizada.</p>
           <DialogFooter>
             <Button variant="outline" onClick={() => setGroupFinishing(null)}>Cancelar</Button>

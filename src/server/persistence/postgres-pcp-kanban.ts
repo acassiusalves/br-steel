@@ -2,7 +2,7 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf,
+  DONE, GROUP_LIMIT, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf,
   type KanbanActor, type KanbanOrder, type KanbanStep, type KanbanTeam, type PartsCount, type StepStatus,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
@@ -120,16 +120,15 @@ async function event(client: PoolClient, row: { orderId: string; stepId?: string
 type People = Awaited<ReturnType<typeof loadPeople>>;
 type LoadedOrder = Awaited<ReturnType<typeof loadOrder>>;
 
-/** Até quantas OPs uma ação em grupo grava de uma vez (chamado nº 7). */
-const GROUP_LIMIT = 100;
-
 /** OPs de uma ação em grupo (chamado nº 7), travadas sempre na mesma ordem, para dois líderes agindo juntos não se travarem. */
 async function loadGroup(client: PoolClient, orderIds: readonly string[]): Promise<LoadedOrder[]> {
-  if (!orderIds.length) fail('Selecione ao menos uma OP.');
-  if (orderIds.length > GROUP_LIMIT) fail(`Selecione no máximo ${GROUP_LIMIT} OPs por vez.`);
-  if (new Set(orderIds).size !== orderIds.length) fail('A mesma OP aparece mais de uma vez na lista.');
+  // O banco trata 'A' e 'a' como a mesma OP: a lista é comparada e carregada em minúsculas.
+  const ids = orderIds.map(id => id.toLowerCase());
+  if (!ids.length) fail('Selecione ao menos uma OP.');
+  if (ids.length > GROUP_LIMIT) fail(`Selecione no máximo ${GROUP_LIMIT} OPs por vez.`);
+  if (new Set(ids).size !== ids.length) fail('A mesma OP aparece mais de uma vez na lista.');
   const orders: LoadedOrder[] = [];
-  for (const id of [...orderIds].sort()) orders.push(await loadOrder(client, id, true));
+  for (const id of [...ids].sort()) orders.push(await loadOrder(client, id, true));
   return orders;
 }
 
@@ -445,7 +444,7 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       return withOperationalWrite(pool, async client => {
         const orders = await loadGroup(client, items.map(i => i.orderId));
         const people = await loadPeople(client, actor);
-        const stepOf = new Map(items.map(i => [i.orderId, i.stepId]));
+        const stepOf = new Map(items.map(i => [i.orderId.toLowerCase(), i.stepId]));
         // Finalizar em grupo é sempre sem perda e sem observação; a parte que teve perda é finalizada sozinha.
         for (const order of orders) {
           await inGroup(order, () => finishStepOf(client, actor, people, order, stepOf.get(order.id)!, { lossQuantity: 0, lossReasonId: null, notes: null }));

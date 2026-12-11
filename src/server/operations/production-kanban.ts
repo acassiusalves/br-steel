@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { AccessContext } from '@/server/access/types';
 import type { BoardActor, KanbanRepository } from '@/server/persistence/pcp-kanban-contract';
 import { kanbanRepository } from '@/server/persistence/pcp-kanban';
+import { GROUP_LIMIT } from '@/lib/pcp/kanban-rules';
 import { requireOperation } from './common';
 
 export const BOARD_PAGE = '/producao/quadro';
@@ -11,9 +12,11 @@ const uuid = z.string().uuid();
 const target = z.union([uuid, z.literal('concluido')]);
 /** Ação em grupo (chamado nº 7): de 1 a 100 OPs, sem repetir. */
 const REPEATED = 'A mesma OP aparece mais de uma vez na lista.';
-const orderIds = z.array(uuid).min(1).max(100).refine(v => new Set(v).size === v.length, REPEATED);
-const finishItems = z.array(z.object({ orderId: uuid, stepId: uuid }).strict()).min(1).max(100)
-  .refine(v => new Set(v.map(i => i.orderId)).size === v.length, REPEATED);
+/** O banco trata 'A' e 'a' como a mesma OP: a repetida é procurada sem diferenciar maiúsculas. */
+const distinct = (ids: string[]) => new Set(ids.map(id => id.toLowerCase())).size === ids.length;
+const orderIds = z.array(uuid).min(1).max(GROUP_LIMIT).refine(distinct, REPEATED);
+const finishItems = z.array(z.object({ orderId: uuid, stepId: uuid }).strict()).min(1).max(GROUP_LIMIT)
+  .refine(v => distinct(v.map(i => i.orderId)), REPEATED);
 const finishSchema = z.object({
   lossQuantity: z.number().finite().min(0).max(1_000_000).default(0),
   lossReasonId: uuid.nullable().default(null),
