@@ -122,7 +122,7 @@ test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado 
   // Autorização antes do crachá (chamado nº 6): quem não lidera a fase é recusado mesmo com crachá inexistente.
   const firstOfAb = [a.id, b.id].sort()[0];
   await assert.rejects(kanban.moveMany([a.id, b.id], cortar.phase_id, semEquipe, 'CRACHA-INEXISTENTE'),
-    new RegExp(`^OP ${await label(firstOfAb)}: Só o líder da equipe desta fase pode passar o card adiante\\. Nada foi gravado\\.$`));
+    { message: new RegExp(`^OP ${await label(firstOfAb)}: Só o líder da equipe desta fase pode passar o card adiante\\. Nada foi gravado\\.$`) });
 
   // Três partes com um crachá: as três OS começam com o funcionário, cada card com o seu evento e as suas auditorias.
   await kanban.moveMany([a.id, b.id, c.id], cortar.phase_id, asAdmin, 'G-01');
@@ -143,7 +143,7 @@ test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado 
 
   // Tudo ou nada: a parte b está no Corte com outra pessoa, então o grupo é recusado e e continua em "A produzir".
   await assert.rejects(kanban.moveMany([b.id, e.id], cortar.phase_id, asAdmin, 'G-02'),
-    new RegExp(`^OP ${await label(b.id)}: Este card já está nesta coluna, com outra pessoa\\. Nada foi gravado\\.$`));
+    { message: new RegExp(`^OP ${await label(b.id)}: Este card já está nesta coluna, com outra pessoa\\. Nada foi gravado\\.$`) });
   assert.deepEqual(await step(e.stepId), { status: 'aberto', worker_id: null });
   assert.deepEqual(await order(e.id), { status: 'a_produzir', phase_id: null });
   assert.equal(await events(e.id, 'move'), 0);
@@ -457,7 +457,7 @@ test('finalizar partes em grupo: as partes e a mãe concluem, tudo ou nada (cham
 
   // Tudo ou nada: a primeira parte chegou a ser finalizada dentro da transação, que é desfeita com a recusa da segunda.
   await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: second.id, stepId: first.stepId }], asAdmin),
-    new RegExp(`^OP ${await label(second.id)}: OS não encontrada nesta OP\\. Nada foi gravado\\.$`));
+    { message: new RegExp(`^OP ${await label(second.id)}: OS não encontrada nesta OP\\. Nada foi gravado\\.$`) });
   assert.equal(await status(first.id), 'produzindo');
   assert.equal(await stepStatus(first.stepId), 'em_execucao');
   assert.equal(await events(first.id, 'finish'), 0);
