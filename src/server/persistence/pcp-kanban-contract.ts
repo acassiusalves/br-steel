@@ -63,6 +63,9 @@ export interface KanbanRepository {
   board(actor: BoardActor): Promise<OperationResult<Board>>;
   /** Na coluna que pede crachá, `badge` é obrigatório: identifica quem executa e a OS já começa. */
   move(orderId: string, target: string, actor: BoardActor, badge?: string | null): Promise<OperationResult<null>>;
+  /** Passa várias OPs para `target` numa transação só: uma recusa desfaz o grupo inteiro (chamado nº 7).
+   *  Numa coluna com crachá, a OS de cada OP começa com o funcionário do crachá. */
+  moveMany(orderIds: string[], target: string, actor: BoardActor, badge: string | null): Promise<OperationResult<null>>;
   start(orderId: string, stepId: string, workerId: string, actor: BoardActor): Promise<OperationResult<null>>;
   finish(orderId: string, stepId: string, input: FinishInput, actor: BoardActor): Promise<OperationResult<null>>;
   pause(orderId: string, stepId: string, actor: BoardActor): Promise<OperationResult<null>>;

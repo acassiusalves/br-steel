@@ -20,7 +20,7 @@ function fakeRepository() {
   const write = (name: string) => async () => { calls.push(name); return result(null, 'postgres'); };
   const repository: KanbanRepository = {
     board: async () => { calls.push('board'); return result<Board>({ columns: [], cards: [], lossReasons: [], actorWorker: null }, 'postgres', [], null, READ_AT); },
-    move: write('move'), start: write('start'), finish: write('finish'), pause: write('pause'), resume: write('resume'),
+    move: write('move'), moveMany: write('moveMany'), start: write('start'), finish: write('finish'), pause: write('pause'), resume: write('resume'),
     close: write('close'), setPriority: write('setPriority'),
   };
   return { repository, calls };
