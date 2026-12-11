@@ -23,6 +23,10 @@ async function post(action: string, data: unknown): Promise<BoardSnapshot> {
 
 export const getBoard = () => snapshot();
 export const moveCard = (orderId: string, target: string, badge: string | null = null) => post('move', { orderId, target, badge });
+/** Passa várias partes de uma vez, com um crachá só; uma recusa desfaz o grupo inteiro (chamado nº 7). */
+export const moveCards = (orderIds: string[], target: string, badge: string | null) => post('moveMany', { orderIds, target, badge });
+/** Finaliza a OS de várias partes de uma vez, sem perda; uma recusa desfaz o grupo inteiro (chamado nº 7). */
+export const finishSteps = (items: { orderId: string; stepId: string }[]) => post('finishMany', { items });
 export const startStep = (orderId: string, stepId: string, workerId: string) => post('start', { orderId, stepId, workerId });
 export const pauseStep = (orderId: string, stepId: string, pause: boolean) => post('pause', { orderId, stepId, pause });
 export const closeOrder = (orderId: string, reason: string) => post('close', { orderId, reason });

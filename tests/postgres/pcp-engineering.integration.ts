@@ -1115,3 +1115,101 @@ test('coluna de espera: clique repetido, Concluído e tempo de espera (chamado n
     await pool.query('update brsteel_pcp.production_phases set waits = false where id = $1', [check.phaseId]);
   }
 });
+
+test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado nº 7)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const semEquipe = { userId: 'u-sem-equipe-7', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: false };
+  const cortar = (await pool.query('select id, phase_id from brsteel_pcp.production_operations order by code limit 1')).rows[0] as { id: string; phase_id: string };
+  const cortador = (await repo.saveWorker(null, { name: 'Cortador G', badge: 'G-01', kind: 'Kanban', active: true, userId: null, operationIds: [cortar.id] }, actor)).data.id;
+  await repo.saveWorker(null, { name: 'Cortador H', badge: 'G-02', kind: 'Kanban', active: true, userId: null, operationIds: [cortar.id] }, actor);
+  const motherId = (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, created_by)
+    values ('corte', 'SKU-GRUPO-7', 1, 'a_produzir', 'teste') returning id`)).rows[0].id as string;
+  await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position) values ($1, $2, 0)`, [motherId, cortar.id]);
+  const part = async () => {
+    const id = (await pool.query(`insert into brsteel_pcp.production_orders (kind, sku, quantity, status, parent_order_id, created_by)
+      values ('corte', 'SKU-PARTE-7', 1, 'a_produzir', $1, 'teste') returning id`, [motherId])).rows[0].id as string;
+    const stepId = (await pool.query(`insert into brsteel_pcp.production_order_steps (order_id, operation_id, position)
+      values ($1, $2, 0) returning id`, [id, cortar.id])).rows[0].id as string;
+    return { id, stepId };
+  };
+  const [a, b, c, d, e] = [await part(), await part(), await part(), await part(), await part()];
+  const step = async (id: string) => (await pool.query('select status, worker_id from brsteel_pcp.production_order_steps where id = $1', [id])).rows[0];
+  const order = async (id: string) => (await pool.query('select status, phase_id from brsteel_pcp.production_orders where id = $1', [id])).rows[0];
+  const events = async (orderId: string, kind: string) => Number((await pool.query(
+    'select count(*) from brsteel_pcp.production_order_events where order_id = $1 and kind = $2', [orderId, kind])).rows[0].count);
+  const audits = async (operation: string, targetId: string) => Number((await pool.query(
+    'select count(*) from brsteel_write.audit where operation = $1 and target_id = $2', [operation, targetId])).rows[0].count);
+  const label = async (id: string) => String((await pool.query('select number from brsteel_pcp.production_orders where id = $1', [id])).rows[0].number).padStart(7, '0');
+
+  // Autorização antes do crachá (chamado nº 6): quem não lidera a fase é recusado mesmo com crachá inexistente.
+  const firstOfAb = [a.id, b.id].sort()[0];
+  await assert.rejects(kanban.moveMany([a.id, b.id], cortar.phase_id, semEquipe, 'CRACHA-INEXISTENTE'),
+    { message: new RegExp(`^OP ${await label(firstOfAb)}: Só o líder da equipe desta fase pode passar o card adiante\\. Nada foi gravado\\.$`) });
+
+  // Três partes com um crachá: as três OS começam com o funcionário, cada card com o seu evento e as suas auditorias.
+  await kanban.moveMany([a.id, b.id, c.id], cortar.phase_id, asAdmin, 'G-01');
+  for (const p of [a, b, c]) {
+    assert.deepEqual(await step(p.stepId), { status: 'em_execucao', worker_id: cortador });
+    assert.deepEqual(await order(p.id), { status: 'produzindo', phase_id: cortar.phase_id });
+    assert.equal(await events(p.id, 'move'), 1);
+    assert.equal(await events(p.id, 'start'), 1);
+    assert.equal(await audits('pcp.moveOrder', p.id), 1);
+    assert.equal(await audits('pcp.startStep', p.stepId), 1);
+  }
+
+  // Uma parte já no Corte com o mesmo funcionário (clique repetido): o grupo passa e ela não ganha outro evento.
+  await kanban.moveMany([a.id, d.id], cortar.phase_id, asAdmin, 'G-01');
+  assert.equal(await events(a.id, 'move'), 1);
+  assert.equal(await events(a.id, 'start'), 1);
+  assert.deepEqual(await step(d.stepId), { status: 'em_execucao', worker_id: cortador });
+
+  // Tudo ou nada: a parte b está no Corte com outra pessoa, então o grupo é recusado e e continua em "A produzir".
+  await assert.rejects(kanban.moveMany([b.id, e.id], cortar.phase_id, asAdmin, 'G-02'),
+    { message: new RegExp(`^OP ${await label(b.id)}: Este card já está nesta coluna, com outra pessoa\\. Nada foi gravado\\.$`) });
+  assert.deepEqual(await step(e.stepId), { status: 'aberto', worker_id: null });
+  assert.deepEqual(await order(e.id), { status: 'a_produzir', phase_id: null });
+  assert.equal(await events(e.id, 'move'), 0);
+
+  // Lista com OP repetida ou com mais de 100 OPs: recusada antes de qualquer gravação.
+  await assert.rejects(kanban.moveMany([e.id, e.id], cortar.phase_id, asAdmin, 'G-01'), /mais de uma vez/);
+  await assert.rejects(kanban.moveMany(Array.from({ length: 101 }, () => crypto.randomUUID()), cortar.phase_id, asAdmin, 'G-01'), /no máximo 100/);
+  await assert.rejects(kanban.moveMany([e.id, e.id.toUpperCase()], cortar.phase_id, asAdmin, 'G-01'), /mais de uma vez/);
+  assert.equal(await events(e.id, 'move'), 0);
+});
+
+test('finalizar partes em grupo: as partes e a mãe concluem, tudo ou nada (chamado nº 7)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+  const stepStatus = async (id: string) => (await pool.query('select status from brsteel_pcp.production_order_steps where id = $1', [id])).rows[0].status as string;
+  const events = async (orderId: string, kind: string) => Number((await pool.query(
+    'select count(*) from brsteel_pcp.production_order_events where order_id = $1 and kind = $2', [orderId, kind])).rows[0].count);
+  const label = async (id: string) => String((await pool.query('select number from brsteel_pcp.production_orders where id = $1', [id])).rows[0].number).padStart(7, '0');
+  const { motherId, children } = await corteFamily(3);
+  // O grupo é gravado na ordem dos ids: o primeiro card é válido e o segundo traz a OS de outra OP.
+  const [first, second] = [...children].sort((x, y) => (x.id < y.id ? -1 : 1));
+
+  // Tudo ou nada: a primeira parte chegou a ser finalizada dentro da transação, que é desfeita com a recusa da segunda.
+  await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: second.id, stepId: first.stepId }], asAdmin),
+    { message: new RegExp(`^OP ${await label(second.id)}: OS não encontrada nesta OP\\. Nada foi gravado\\.$`) });
+  assert.equal(await status(first.id), 'produzindo');
+  assert.equal(await stepStatus(first.stepId), 'em_execucao');
+  assert.equal(await events(first.id, 'finish'), 0);
+
+  // As três partes juntas: cada OS termina sem perda, cada parte vai para Concluído e a mãe conclui com a última.
+  await kanban.finishMany(children.map(c => ({ orderId: c.id, stepId: c.stepId })), asAdmin);
+  for (const c of children) {
+    assert.equal(await status(c.id), 'concluido');
+    assert.equal(await stepStatus(c.stepId), 'executada');
+    assert.equal(await events(c.id, 'finish'), 1);
+    assert.equal(await events(c.id, 'loss'), 0);
+  }
+  assert.equal(await status(motherId), 'concluido');
+  assert.equal(await events(motherId, 'move'), 1);
+
+  await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id, stepId: first.stepId }], asAdmin), /mais de uma vez/);
+  await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id.toUpperCase(), stepId: first.stepId }], asAdmin), /mais de uma vez/);
+});

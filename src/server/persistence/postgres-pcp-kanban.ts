@@ -2,8 +2,8 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  DONE, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf,
-  type KanbanActor, type KanbanOrder, type KanbanTeam, type PartsCount, type StepStatus,
+  DONE, GROUP_LIMIT, TODO, closeError, columnOf, corteMotherCompletes, currentQuantity, finishCompletesOrder, finishError, isCorteMother, moveError, nextColumn, pauseError, priorityError, queueOrder, repeatedMove, repeatedMoveError, startError, waitStepOf,
+  type KanbanActor, type KanbanOrder, type KanbanStep, type KanbanTeam, type PartsCount, type StepStatus,
 } from '@/lib/pcp/kanban-rules';
 import type { OrderKind } from '@/lib/pcp/op-generator';
 import { businessMinutes, type WorkPeriod } from '@/lib/pcp/business-time';
@@ -63,8 +63,8 @@ const PARTS_SQL = `(select json_build_object('total', count(*), 'open', count(*)
     'concluded', count(*) filter (where c.status = 'concluido')) from brsteel_pcp.production_orders c where c.parent_order_id = o.id) parts`;
 
 /** Lê a OP com suas OS no formato das regras, numa consulta só. `lock` trava a OP para a gravação. */
-async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string; parentId: string | null }> {
-  const order = (await db.query(`select o.status, o.phase_id, o.quantity, o.kind, o.parent_order_id, ${PARTS_SQL},
+async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string; parentId: string | null; label: string }> {
+  const order = (await db.query(`select o.status, o.phase_id, o.quantity, o.kind, o.parent_order_id, o.number, o.iapp_number, ${PARTS_SQL},
       (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total,
       coalesce((select json_agg(json_build_object('id', t.id, 'operation_id', t.operation_id, 'phase_id', op.phase_id, 'position', t.position,
           'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id, 'waiting', t.waiting,
@@ -75,7 +75,9 @@ async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise
     from brsteel_pcp.production_orders o where o.id = $1${lock ? ' for update' : ''}`, [orderId])).rows[0] as Row | undefined;
   if (!order) throw new OperationError('NOT_FOUND', 'OP não encontrada.', 404);
   return {
-    id: orderId, status: order.status as KanbanOrder['status'], phaseId: (order.phase_id as string) ?? null,
+    // Número da OP como a equipe conhece: o do iApp, quando ela veio de lá (mesma regra da tela).
+    id: orderId, label: (order.iapp_number as string) ?? String(order.number).padStart(7, '0'),
+    status: order.status as KanbanOrder['status'], phaseId: (order.phase_id as string) ?? null,
     kind: order.kind as KanbanOrder['kind'], parts: order.parts as PartsCount, parentId: (order.parent_order_id as string) ?? null,
     quantity: Number(order.quantity), lossTotal: Number(order.loss_total),
     steps: (order.steps as OrderStepRow[]).map(s => ({ id: String(s.id), operationId: String(s.operation_id), phaseId: String(s.phase_id),
@@ -113,6 +115,156 @@ async function event(client: PoolClient, row: { orderId: string; stepId?: string
   await client.query(`insert into brsteel_pcp.production_order_events (order_id, step_id, kind, from_column, to_column, worker_id, user_id, payload)
     values ($1, $2, $3, $4, $5, $6, $7, $8)`, [row.orderId, row.stepId ?? null, row.kind, row.from ?? null, row.to ?? null,
     row.workerId ?? null, row.userId, JSON.stringify(row.payload ?? {})]);
+}
+
+type People = Awaited<ReturnType<typeof loadPeople>>;
+type LoadedOrder = Awaited<ReturnType<typeof loadOrder>>;
+
+/** OPs de uma ação em grupo (chamado nº 7), travadas sempre na mesma ordem, para dois líderes agindo juntos não se travarem. */
+async function loadGroup(client: PoolClient, orderIds: readonly string[]): Promise<LoadedOrder[]> {
+  // O banco trata 'A' e 'a' como a mesma OP: a lista é comparada e carregada em minúsculas.
+  const ids = orderIds.map(id => id.toLowerCase());
+  if (!ids.length) fail('Selecione ao menos uma OP.');
+  if (ids.length > GROUP_LIMIT) fail(`Selecione no máximo ${GROUP_LIMIT} OPs por vez.`);
+  if (new Set(ids).size !== ids.length) fail('A mesma OP aparece mais de uma vez na lista.');
+  const orders: LoadedOrder[] = [];
+  for (const id of [...ids].sort()) orders.push(await loadOrder(client, id, true));
+  return orders;
+}
+
+/** Recusa de um card do grupo: diz qual OP foi e que nada foi gravado, porque a transação inteira é desfeita (chamado nº 7). */
+async function inGroup<T>(order: LoadedOrder, run: () => Promise<T> | T): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof OperationError && error.code === 'INVALID_INPUT') {
+      throw new OperationError('INVALID_INPUT', `OP ${order.label}: ${error.message} Nada foi gravado.`);
+    }
+    throw error;
+  }
+}
+
+/** O que o movimento de qualquer card para `target` precisa saber, lido uma vez: pessoas e a fase de destino. */
+type MoveContext = { actor: BoardActor; people: People; target: string; targetPhase: Row | undefined };
+
+async function moveContext(client: PoolClient, actor: BoardActor, target: string): Promise<MoveContext> {
+  const people = await loadPeople(client, actor);
+  const targetPhase = target === DONE ? undefined : (await client.query(
+    'select asks_badge, waits from brsteel_pcp.production_phases where id = $1', [target])).rows[0] as Row | undefined;
+  return { actor, people, target, targetPhase };
+}
+
+/** Movimento de um card já autorizado, antes do crachá. `repeat`: o card já está na coluna (clique repetido, chamado nº 6). */
+type MoveCheck = { order: LoadedOrder; repeat: boolean; asksBadge: boolean; waitStep: KanbanStep | undefined; leavingWait: KanbanStep | undefined };
+type MovePlan = { executor: { workerId: string; stepId: string } | null };
+
+/** Confere quem pode passar o card, antes de qualquer consulta ao crachá (chamado nº 6). Não grava nada. */
+async function authorizeMove(client: PoolClient, ctx: MoveContext, order: LoadedOrder): Promise<MoveCheck> {
+  const { actor, people, target, targetPhase } = ctx;
+  // Coluna de espera não pede crachá: a OS começa sozinha, sem funcionário (chamado nº 10).
+  const waitStep = target === DONE ? undefined : waitStepOf(order, target, Boolean(targetPhase?.waits));
+  // Num clique repetido a OS de espera já está em execução (não é mais `waitStep`), e continua sem pedir crachá.
+  const alreadyWaiting = order.steps.some(s => s.phaseId === target && s.waiting);
+  const asksBadge = Boolean(targetPhase?.asks_badge) && !waitStep && !alreadyWaiting;
+  // A OS de espera da fase de origem termina ao sair; para a checagem do crachá ela já conta como executada.
+  const leavingWait = order.steps.find(s => s.phaseId === order.phaseId && s.waiting && s.status === 'em_execucao');
+  // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
+  if (columnOf(order) === target) {
+    // Quem acabou de fazer este movimento pode repeti-lo, mesmo quando o roteiro aponta outro líder (OP importada
+    // do iApp com OS já executadas, fase pulada).
+    const denied = repeatedMoveError(order, target, people.kanbanActor, people.teams);
+    if (denied && await lastMoverOf(client, order.id, target) !== actor.userId) refuse(denied);
+    return { order, repeat: true, asksBadge, waitStep, leavingWait };
+  }
+  refuse(moveError(order, target, people.kanbanActor, people.teams));
+  return { order, repeat: false, asksBadge, waitStep, leavingWait };
+}
+
+/** Com o crachá já lido: confere quem executa e escolhe a OS que começa com ele. Clique repetido não grava nada (`null`). */
+function planMove(ctx: MoveContext, check: MoveCheck, worker: Row | null): MovePlan | null {
+  const { order, asksBadge, leavingWait } = check;
+  const { people, target } = ctx;
+  if (check.repeat) {
+    const repeated = repeatedMove(order, target, worker ? String(worker.id) : null);
+    if (repeated === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
+    if (repeated === 'idle') refuse('Este card já está nesta coluna. Inicie a OS pelo card.');
+    return null;
+  }
+  // Na coluna de operação, o card só entra com quem vai executar: o líder bipa o crachá e a OS começa.
+  if (!asksBadge) return { executor: null };
+  const w = worker ?? fail('Bipe ou digite o crachá de quem vai executar.');
+  const moved: KanbanOrder = { ...order, status: 'produzindo', phaseId: target,
+    steps: order.steps.map(s => s.id === leavingWait?.id ? { ...s, status: 'executada' as const } : s) };
+  const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto') ?? fail('Não há OS para iniciar nesta coluna.');
+  refuse(startError(moved, step.id, String(w.id), people.workerOps.get(String(w.id)) ?? [], Boolean(w.active),
+    people.kanbanActor, people.teams, true));
+  return { executor: { workerId: String(w.id), stepId: step.id } };
+}
+
+/** Grava o movimento de um card já conferido: coluna, evento, auditoria e as OS que começam ou terminam com ele. */
+async function writeMove(client: PoolClient, ctx: MoveContext, check: MoveCheck, executor: MovePlan['executor']) {
+  const { order, waitStep, leavingWait } = check;
+  const { actor, people, target } = ctx;
+  const orderId = order.id;
+  const from = columnOf(order);
+  if (target === DONE) {
+    await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
+  } else {
+    await client.query(`update brsteel_pcp.production_orders set status = 'produzindo', phase_id = $2, updated_at = now() where id = $1`, [orderId, target]);
+  }
+  await event(client, { orderId, kind: 'move', from, to: target, workerId: people.kanbanActor.workerId, userId: actor.userId });
+  await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+  if (target === DONE) await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
+  // Chamado nº 10: saindo de uma coluna de espera, a espera termina; entrando numa, ela começa sozinha.
+  if (leavingWait) {
+    await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now() where id = $1`, [leavingWait.id]);
+    await event(client, { orderId, stepId: leavingWait.id, kind: 'finish', userId: actor.userId, payload: { automatic: true, waiting: true } });
+    await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: leavingWait.id } });
+  }
+  if (waitStep) {
+    await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', waiting = true, started_at = now() where id = $1`, [waitStep.id]);
+    await event(client, { orderId, stepId: waitStep.id, kind: 'start', userId: actor.userId, payload: { automatic: true, waiting: true } });
+    await recordWriteAudit(client, { operation: 'pcp.startStep', actor, target: { collection: 'pcp.orderSteps', id: waitStep.id } });
+  }
+  if (executor) {
+    await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', worker_id = $2, started_at = now() where id = $1`,
+      [executor.stepId, executor.workerId]);
+    await event(client, { orderId, stepId: executor.stepId, kind: 'start', workerId: executor.workerId, userId: actor.userId, payload: { badge: true } });
+    await recordWriteAudit(client, { operation: 'pcp.startStep', actor, target: { collection: 'pcp.orderSteps', id: executor.stepId } });
+  }
+}
+
+/** Finaliza a OS `stepId` da OP já travada: confere, grava e, se era a última OS, conclui a OP e a mãe de corte (chamados nº 8 e 9). */
+async function finishStepOf(client: PoolClient, actor: BoardActor, people: People, order: LoadedOrder, stepId: string, input: FinishInput) {
+  const orderId = order.id;
+  refuse(finishError(order, stepId, people.kanbanActor, people.teams, input.lossQuantity));
+  if (input.lossQuantity > 0) {
+    if (!input.lossReasonId) refuse('Informe o motivo da perda.');
+    const reason = (await client.query('select 1 from brsteel_pcp.loss_reasons where id = $1 and active', [input.lossReasonId])).rowCount;
+    if (!reason) refuse('Motivo de perda não encontrado.');
+  }
+  const workerId = order.steps.find(s => s.id === stepId)!.workerId;
+  // Finalizar uma OS pausada fecha a pausa no mesmo instante.
+  await client.query(`update brsteel_pcp.production_order_step_pauses set resumed_at = now(), resumed_by = $2
+    where step_id = $1 and resumed_at is null`, [stepId, actor.userId]);
+  await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now(), notes = $2 where id = $1`,
+    [stepId, input.notes]);
+  await event(client, { orderId, stepId, kind: 'finish', workerId, userId: actor.userId, payload: input.notes ? { notes: input.notes } : {} });
+  if (input.lossQuantity > 0) {
+    await client.query(`insert into brsteel_pcp.production_order_losses (order_id, step_id, quantity, reason_id, notes, created_by)
+      values ($1, $2, $3, $4, $5, $6)`, [orderId, stepId, input.lossQuantity, input.lossReasonId, input.notes, actor.userId]);
+    await event(client, { orderId, stepId, kind: 'loss', workerId, userId: actor.userId, payload: { quantity: input.lossQuantity, reasonId: input.lossReasonId } });
+  }
+  // Chamado nº 8: a OS finalizada era a última do roteiro, então a OP vai para Concluído na mesma transação.
+  if (finishCompletesOrder(order, stepId)) {
+    await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
+    await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
+    await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+    await concludeCorteMother(client, order.parentId, actor, workerId);
+  } else {
+    await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
+  }
+  await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: stepId } });
 }
 
 export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
@@ -236,65 +388,29 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
     async move(orderId: string, target: string, actor: BoardActor, badge?: string | null) {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
-        const people = await loadPeople(client, actor);
-        const targetPhase = target === DONE ? undefined : (await client.query(
-          'select asks_badge, waits from brsteel_pcp.production_phases where id = $1', [target])).rows[0] as Row | undefined;
-        // Coluna de espera não pede crachá: a OS começa sozinha, sem funcionário (chamado nº 10).
-        const waitStep = target === DONE ? undefined : waitStepOf(order, target, Boolean(targetPhase?.waits));
-        // Num clique repetido a OS de espera já está em execução (não é mais `waitStep`), e continua sem pedir crachá.
-        const alreadyWaiting = order.steps.some(s => s.phaseId === target && s.waiting);
-        const asksBadge = Boolean(targetPhase?.asks_badge) && !waitStep && !alreadyWaiting;
-        // A OS de espera da fase de origem termina ao sair; para a checagem do crachá ela já conta como executada.
-        const leavingWait = order.steps.find(s => s.phaseId === order.phaseId && s.waiting && s.status === 'em_execucao');
-        // Clique repetido ou tela desatualizada (chamado nº 6): o card já está onde o líder pediu, então não há o que gravar.
-        if (columnOf(order) === target) {
-          // Quem acabou de fazer este movimento pode repeti-lo, mesmo quando o roteiro aponta outro líder (OP importada
-          // do iApp com OS já executadas, fase pulada). A checagem continua antes de qualquer consulta ao crachá.
-          const denied = repeatedMoveError(order, target, people.kanbanActor, people.teams);
-          if (denied && await lastMoverOf(client, orderId, target) !== actor.userId) refuse(denied);
-          const executorId = asksBadge ? String(workerByBadge(people.workers, badge).id) : null;
-          const repeated = repeatedMove(order, target, executorId);
-          if (repeated === 'taken') refuse('Este card já está nesta coluna, com outra pessoa.');
-          if (repeated === 'idle') refuse('Este card já está nesta coluna. Inicie a OS pelo card.');
-          return result(null, 'postgres');
-        }
-        refuse(moveError(order, target, people.kanbanActor, people.teams));
-        // Na coluna de operação, o card só entra com quem vai executar: o líder bipa o crachá e a OS começa.
-        let executor: { workerId: string; stepId: string } | null = null;
-        if (asksBadge) {
-          const worker = workerByBadge(people.workers, badge);
-          const moved: KanbanOrder = { ...order, status: 'produzindo', phaseId: target,
-            steps: order.steps.map(s => s.id === leavingWait?.id ? { ...s, status: 'executada' as const } : s) };
-          const step = moved.steps.find(s => s.phaseId === target && s.status === 'aberto') ?? fail('Não há OS para iniciar nesta coluna.');
-          refuse(startError(moved, step.id, String(worker.id), people.workerOps.get(String(worker.id)) ?? [], Boolean(worker.active),
-            people.kanbanActor, people.teams, true));
-          executor = { workerId: String(worker.id), stepId: step.id };
-        }
-        const from = columnOf(order);
-        if (target === DONE) {
-          await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
-        } else {
-          await client.query(`update brsteel_pcp.production_orders set status = 'produzindo', phase_id = $2, updated_at = now() where id = $1`, [orderId, target]);
-        }
-        await event(client, { orderId, kind: 'move', from, to: target, workerId: people.kanbanActor.workerId, userId: actor.userId });
-        await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
-        if (target === DONE) await concludeCorteMother(client, order.parentId, actor, people.kanbanActor.workerId);
-        // Chamado nº 10: saindo de uma coluna de espera, a espera termina; entrando numa, ela começa sozinha.
-        if (leavingWait) {
-          await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now() where id = $1`, [leavingWait.id]);
-          await event(client, { orderId, stepId: leavingWait.id, kind: 'finish', userId: actor.userId, payload: { automatic: true, waiting: true } });
-          await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: leavingWait.id } });
-        }
-        if (waitStep) {
-          await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', waiting = true, started_at = now() where id = $1`, [waitStep.id]);
-          await event(client, { orderId, stepId: waitStep.id, kind: 'start', userId: actor.userId, payload: { automatic: true, waiting: true } });
-          await recordWriteAudit(client, { operation: 'pcp.startStep', actor, target: { collection: 'pcp.orderSteps', id: waitStep.id } });
-        }
-        if (executor) {
-          await client.query(`update brsteel_pcp.production_order_steps set status = 'em_execucao', worker_id = $2, started_at = now() where id = $1`,
-            [executor.stepId, executor.workerId]);
-          await event(client, { orderId, stepId: executor.stepId, kind: 'start', workerId: executor.workerId, userId: actor.userId, payload: { badge: true } });
-          await recordWriteAudit(client, { operation: 'pcp.startStep', actor, target: { collection: 'pcp.orderSteps', id: executor.stepId } });
+        const ctx = await moveContext(client, actor, target);
+        const check = await authorizeMove(client, ctx, order);
+        // O crachá só é lido depois da autorização (chamado nº 6).
+        const plan = planMove(ctx, check, check.asksBadge ? workerByBadge(ctx.people.workers, badge) : null);
+        if (plan) await writeMove(client, ctx, check, plan.executor);
+        return result(null, 'postgres');
+      });
+    },
+
+    async moveMany(orderIds: string[], target: string, actor: BoardActor, badge: string | null) {
+      return withOperationalWrite(pool, async client => {
+        const orders = await loadGroup(client, orderIds);
+        const ctx = await moveContext(client, actor, target);
+        // Autorização de todos os cards antes de qualquer consulta ao crachá (chamado nº 6).
+        const checks: MoveCheck[] = [];
+        for (const order of orders) checks.push(await inGroup(order, () => authorizeMove(client, ctx, order)));
+        const worker = checks.some(c => c.asksBadge) ? workerByBadge(ctx.people.workers, badge) : null;
+        const plans: (MovePlan | null)[] = [];
+        for (const check of checks) plans.push(await inGroup(check.order, () => planMove(ctx, check, check.asksBadge ? worker : null)));
+        // Só grava depois que todos os cards passaram nas conferências.
+        for (let i = 0; i < checks.length; i++) {
+          const plan = plans[i];
+          if (plan) await writeMove(client, ctx, checks[i], plan.executor);
         }
         return result(null, 'postgres');
       });
@@ -319,34 +435,20 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
-        refuse(finishError(order, stepId, people.kanbanActor, people.teams, input.lossQuantity));
-        if (input.lossQuantity > 0) {
-          if (!input.lossReasonId) refuse('Informe o motivo da perda.');
-          const reason = (await client.query('select 1 from brsteel_pcp.loss_reasons where id = $1 and active', [input.lossReasonId])).rowCount;
-          if (!reason) refuse('Motivo de perda não encontrado.');
+        await finishStepOf(client, actor, people, order, stepId, input);
+        return result(null, 'postgres');
+      });
+    },
+
+    async finishMany(items: { orderId: string; stepId: string }[], actor: BoardActor) {
+      return withOperationalWrite(pool, async client => {
+        const orders = await loadGroup(client, items.map(i => i.orderId));
+        const people = await loadPeople(client, actor);
+        const stepOf = new Map(items.map(i => [i.orderId.toLowerCase(), i.stepId]));
+        // Finalizar em grupo é sempre sem perda e sem observação; a parte que teve perda é finalizada sozinha.
+        for (const order of orders) {
+          await inGroup(order, () => finishStepOf(client, actor, people, order, stepOf.get(order.id)!, { lossQuantity: 0, lossReasonId: null, notes: null }));
         }
-        const workerId = order.steps.find(s => s.id === stepId)!.workerId;
-        // Finalizar uma OS pausada fecha a pausa no mesmo instante.
-        await client.query(`update brsteel_pcp.production_order_step_pauses set resumed_at = now(), resumed_by = $2
-          where step_id = $1 and resumed_at is null`, [stepId, actor.userId]);
-        await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now(), notes = $2 where id = $1`,
-          [stepId, input.notes]);
-        await event(client, { orderId, stepId, kind: 'finish', workerId, userId: actor.userId, payload: input.notes ? { notes: input.notes } : {} });
-        if (input.lossQuantity > 0) {
-          await client.query(`insert into brsteel_pcp.production_order_losses (order_id, step_id, quantity, reason_id, notes, created_by)
-            values ($1, $2, $3, $4, $5, $6)`, [orderId, stepId, input.lossQuantity, input.lossReasonId, input.notes, actor.userId]);
-          await event(client, { orderId, stepId, kind: 'loss', workerId, userId: actor.userId, payload: { quantity: input.lossQuantity, reasonId: input.lossReasonId } });
-        }
-        // Chamado nº 8: a OS finalizada era a última do roteiro, então a OP vai para Concluído na mesma transação.
-        if (finishCompletesOrder(order, stepId)) {
-          await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
-          await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
-          await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
-          await concludeCorteMother(client, order.parentId, actor, workerId);
-        } else {
-          await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
-        }
-        await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: stepId } });
         return result(null, 'postgres');
       });
     },

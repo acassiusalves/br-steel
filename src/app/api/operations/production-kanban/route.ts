@@ -7,14 +7,16 @@ import { productionKanban as k } from '@/server/operations/production-kanban';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const body = z.object({ action: z.enum(['move', 'start', 'finish', 'pause', 'close', 'priority']), data: z.unknown() }).strict();
+const body = z.object({ action: z.enum(['move', 'moveMany', 'start', 'finish', 'finishMany', 'pause', 'close', 'priority']), data: z.unknown() }).strict();
 type Action = z.infer<typeof body>['action'];
 
 function run(ctx: AccessContext, action: Action, data: unknown) {
   switch (action) {
     case 'move': return k.move(ctx, data);
+    case 'moveMany': return k.moveMany(ctx, data);
     case 'start': return k.start(ctx, data);
     case 'finish': return k.finish(ctx, data);
+    case 'finishMany': return k.finishMany(ctx, data);
     case 'pause': return k.pause(ctx, data);
     case 'close': return k.close(ctx, data);
     case 'priority': return k.priority(ctx, data);

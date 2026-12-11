@@ -9,6 +9,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { subscribeOperation } from '@/lib/operation-client';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,6 +18,7 @@ import * as svc from '@/services/production-kanban-service';
 import { formatMinutes } from '@/lib/pcp/business-time';
 import type { Board, BoardCard, BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
 import { finishToast, newerSnapshot } from './board-snapshot';
+import { GROUP_LIMIT, groupActions, groupFinishToast, groupMoveToast, groupable, plural, selectAll } from './board-selection';
 
 const STEP_STYLE: Record<string, string> = {
   executada: 'bg-green-100 text-green-800 border-green-200 dark:bg-green-950 dark:text-green-200',
@@ -35,9 +37,11 @@ const IappLogo = ({ className = '' }: { className?: string }) => (
 const opLabel = (card: { number: number; iappNumber: string | null }) => card.iappNumber ?? String(card.number).padStart(7, '0');
 const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '');
 
-function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
+function CardView({ card, board, busy, act, openFinish, openMove, openClose, selectable, selected, onToggle }: {
   card: BoardCard; board: Board; busy: string | null; act: (key: string, run: () => Promise<BoardSnapshot>, done: string) => void;
   openFinish: (card: BoardCard) => void; openMove: (card: BoardCard) => void; openClose: (card: BoardCard) => void;
+  /** Parte de OP com ação de grupo: mostra a caixa de seleção (chamado nº 7). */
+  selectable: boolean; selected: boolean; onToggle: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const [worker, setWorker] = React.useState('');
@@ -49,7 +53,10 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose }: {
   return (
     <div className={`space-y-2 rounded-md border bg-card p-3 text-sm shadow-sm ${card.urgent ? 'border-l-4 border-l-destructive' : ''}`}>
       <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-xs font-semibold">{opLabel(card)}{card.iappNumber && <IappLogo className="ml-1.5" />}</span>
+        <span className="flex items-center gap-2">
+          {selectable && <Checkbox checked={selected} onCheckedChange={onToggle} aria-label={`Selecionar a OP ${opLabel(card)}`} />}
+          <span className="font-mono text-xs font-semibold">{opLabel(card)}{card.iappNumber && <IappLogo className="ml-1.5" />}</span>
+        </span>
         <span className="flex items-center gap-1">
           {card.urgent && <Badge variant="destructive" className="text-[10px]">Urgente</Badge>}
           <Badge variant="outline" className="text-[10px]">{card.kind === 'corte' ? 'Corte' : 'Semanal'}</Badge>
@@ -204,6 +211,14 @@ export default function BoardClient() {
   const [badge, setBadge] = React.useState('');
   const [closing, setClosing] = React.useState<BoardCard | null>(null);
   const [closeReason, setCloseReason] = React.useState('');
+  /** Cards marcados para a ação em grupo, numa coluna por vez (chamado nº 7). */
+  const [selection, setSelection] = React.useState<{ column: string; ids: string[] }>({ column: '', ids: [] });
+  const [groupMoving, setGroupMoving] = React.useState<{ ids: string[]; target: string } | null>(null);
+  const [groupFinishing, setGroupFinishing] = React.useState<{ orderId: string; stepId: string }[] | null>(null);
+  const clearSelection = () => setSelection({ column: '', ids: [] });
+  // Marcar um card de outra coluna começa uma seleção nova.
+  const toggle = (card: BoardCard) => setSelection(s => (s.column !== card.column ? { column: card.column, ids: [card.id] }
+    : { column: s.column, ids: s.ids.includes(card.id) ? s.ids.filter(id => id !== card.id) : [...s.ids, card.id] }));
 
   React.useEffect(() => subscribeOperation(svc.getBoard, s => { apply(s); setError(null); }, e => setError(e.message)), [apply]);
 
@@ -219,6 +234,22 @@ export default function BoardClient() {
     if (!moving?.allowed.moveTo || !badge.trim()) return;
     const card = moving, target = moving.allowed.moveTo;
     act(`move-${card.id}`, async () => { const next = await svc.moveCard(card.id, target, badge.trim()); setMoving(null); return next; }, 'Card movido e OS iniciada.');
+  };
+  const openGroupMove = (ids: string[], target: string) => { setBadge(''); setGroupMoving({ ids, target }); };
+  const confirmGroupMove = () => {
+    if (!groupMoving || !badge.trim()) return;
+    const { ids, target } = groupMoving, name = board?.columns.find(c => c.key === target)?.name ?? target;
+    // Deu certo ou não, a seleção é limpa: na recusa, a tela recarrega o quadro e o líder marca de novo.
+    act('group-move', async () => {
+      try { return await svc.moveCards(ids, target, badge.trim()); } finally { setGroupMoving(null); clearSelection(); }
+    }, groupMoveToast(ids.length, name));
+  };
+  const confirmGroupFinish = () => {
+    if (!groupFinishing) return;
+    const items = groupFinishing;
+    act('group-finish', async () => {
+      try { return await svc.finishSteps(items); } finally { setGroupFinishing(null); clearSelection(); }
+    }, next => groupFinishToast(next, items.map(i => i.orderId)));
   };
   const openClose = (card: BoardCard) => { setCloseReason(''); setClosing(card); };
   const confirmClose = () => {
@@ -266,10 +297,41 @@ export default function BoardClient() {
         <div className="flex gap-3 overflow-x-auto pb-3">
           {board.columns.map(column => {
             const inColumn = cards.filter(c => c.column === column.key);
+            // A busca também vale para a seleção: "Selecionar todas" marca só os cards visíveis.
+            const visible = { ...board, cards };
+            const group = selection.column === column.key ? groupActions(visible, column.key, selection.ids) : null;
             return (
               <div key={column.key} className="flex w-64 shrink-0 flex-col gap-2 rounded-lg bg-muted/40 p-2">
                 <div className="flex items-center justify-between px-1 text-sm font-semibold"><span>{column.name}</span><Badge variant="secondary">{inColumn.length}</Badge></div>
-                {inColumn.map(card => <CardView key={card.id} card={card} board={board} busy={busy} act={act} openFinish={openFinish} openMove={openMove} openClose={openClose} />)}
+                {group && group.selected.length > 0 && (
+                  <div className="space-y-1 rounded-md border bg-card p-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium">{plural(group.selected.length, 'selecionada', 'selecionadas')}</span>
+                      <span className="flex gap-2">
+                        <button type="button" className="underline" onClick={() => setSelection({ column: column.key, ids: selectAll(visible, column.key) })}>Selecionar todas</button>
+                        <button type="button" className="underline" onClick={clearSelection}>Limpar</button>
+                      </span>
+                    </div>
+                    {group.selected.length >= GROUP_LIMIT && (
+                      <p className="text-amber-700 dark:text-amber-300">No máximo {GROUP_LIMIT} por vez{group.overLimit ? ': desmarque algumas.' : '.'}</p>
+                    )}
+                    {group.moveTo && (
+                      <Button size="sm" className="h-8 w-full" disabled={busy !== null} onClick={() => openGroupMove(group.selected, group.moveTo!)}>
+                        <IdCard className="mr-1 h-3 w-3" />Passar {group.selected.length} para {board.columns.find(c => c.key === group.moveTo)?.name}
+                      </Button>
+                    )}
+                    {group.finish && (
+                      <Button size="sm" variant="secondary" className="h-8 w-full" disabled={busy !== null}
+                        onClick={() => setGroupFinishing(group.selected.map(id => ({ orderId: id, stepId: board.cards.find(c => c.id === id)!.allowed.finishStepId! })))}>
+                        <Square className="mr-1 h-3 w-3" />Finalizar {group.selected.length}
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {inColumn.map(card => (
+                  <CardView key={card.id} card={card} board={board} busy={busy} act={act} openFinish={openFinish} openMove={openMove} openClose={openClose}
+                    selectable={groupable(board, card)} selected={selection.column === card.column && selection.ids.includes(card.id)} onToggle={() => toggle(card)} />
+                ))}
               </div>
             );
           })}
@@ -313,6 +375,32 @@ export default function BoardClient() {
               <Button type="submit" disabled={busy !== null || !badge.trim()}>{busy?.startsWith('move') && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Passar e iniciar</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={groupMoving !== null} onOpenChange={o => !o && setGroupMoving(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Passar {plural(groupMoving?.ids.length ?? 0, 'parte', 'partes')} para {groupMoving ? board.columns.find(c => c.key === groupMoving.target)?.name : ''}</DialogTitle></DialogHeader>
+          <form className="space-y-2" onSubmit={e => { e.preventDefault(); confirmGroupMove(); }}>
+            <Label htmlFor="group-move-badge">Crachá de quem vai executar</Label>
+            <Input id="group-move-badge" autoFocus autoComplete="off" placeholder="Bipe ou digite o crachá" value={badge} onChange={e => setBadge(e.target.value)} />
+            <p className="text-xs text-muted-foreground">A OS de cada parte começa no nome dessa pessoa. Se alguma parte for recusada, nenhuma passa.</p>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setGroupMoving(null)}>Cancelar</Button>
+              <Button type="submit" disabled={busy !== null || !badge.trim()}>{busy === 'group-move' && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Passar e iniciar</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={groupFinishing !== null} onOpenChange={o => !o && setGroupFinishing(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader><DialogTitle>Finalizar a OS de {plural(groupFinishing?.length ?? 0, 'parte', 'partes')}, sem perda?</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">A parte que teve perda deve ser finalizada sozinha, com o motivo. Se alguma for recusada, nenhuma é finalizada.</p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setGroupFinishing(null)}>Cancelar</Button>
+            <Button onClick={confirmGroupFinish} disabled={busy !== null}>{busy === 'group-finish' && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}Finalizar {groupFinishing?.length ?? 0}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

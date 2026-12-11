@@ -3,12 +3,20 @@ import { z } from 'zod';
 import type { AccessContext } from '@/server/access/types';
 import type { BoardActor, KanbanRepository } from '@/server/persistence/pcp-kanban-contract';
 import { kanbanRepository } from '@/server/persistence/pcp-kanban';
+import { GROUP_LIMIT } from '@/lib/pcp/kanban-rules';
 import { requireOperation } from './common';
 
 export const BOARD_PAGE = '/producao/quadro';
 
 const uuid = z.string().uuid();
 const target = z.union([uuid, z.literal('concluido')]);
+/** Ação em grupo (chamado nº 7): de 1 a 100 OPs, sem repetir. */
+const REPEATED = 'A mesma OP aparece mais de uma vez na lista.';
+/** O banco trata 'A' e 'a' como a mesma OP: a repetida é procurada sem diferenciar maiúsculas. */
+const distinct = (ids: string[]) => new Set(ids.map(id => id.toLowerCase())).size === ids.length;
+const orderIds = z.array(uuid).min(1).max(GROUP_LIMIT).refine(distinct, REPEATED);
+const finishItems = z.array(z.object({ orderId: uuid, stepId: uuid }).strict()).min(1).max(GROUP_LIMIT)
+  .refine(v => distinct(v.map(i => i.orderId)), REPEATED);
 const finishSchema = z.object({
   lossQuantity: z.number().finite().min(0).max(1_000_000).default(0),
   lossReasonId: uuid.nullable().default(null),
@@ -42,6 +50,11 @@ export function createKanbanOperations(repository: KanbanRepository) {
       const data = z.object({ orderId: uuid, target, badge: z.string().trim().max(50).nullable().default(null) }).strict().parse(input);
       return freshBoard(ctx, () => repository.move(data.orderId, data.target, boardActor(ctx), data.badge));
     },
+    async moveMany(ctx: AccessContext, input: unknown) {
+      requireOperation(ctx, 'producao:write', BOARD_PAGE);
+      const data = z.object({ orderIds, target, badge: z.string().trim().max(50).nullable().default(null) }).strict().parse(input);
+      return freshBoard(ctx, () => repository.moveMany(data.orderIds, data.target, boardActor(ctx), data.badge));
+    },
     async start(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, workerId: uuid }).strict().parse(input);
@@ -51,6 +64,11 @@ export function createKanbanOperations(repository: KanbanRepository) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
       const data = z.object({ orderId: uuid, stepId: uuid, finish: finishSchema }).strict().parse(input);
       return freshBoard(ctx, () => repository.finish(data.orderId, data.stepId, data.finish, boardActor(ctx)));
+    },
+    async finishMany(ctx: AccessContext, input: unknown) {
+      requireOperation(ctx, 'producao:write', BOARD_PAGE);
+      const data = z.object({ items: finishItems }).strict().parse(input);
+      return freshBoard(ctx, () => repository.finishMany(data.items, boardActor(ctx)));
     },
     async pause(ctx: AccessContext, input: unknown) {
       requireOperation(ctx, 'producao:write', BOARD_PAGE);
