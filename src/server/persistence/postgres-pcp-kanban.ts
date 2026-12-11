@@ -235,6 +235,39 @@ async function writeMove(client: PoolClient, ctx: MoveContext, check: MoveCheck,
   }
 }
 
+/** Finaliza a OS `stepId` da OP já travada: confere, grava e, se era a última OS, conclui a OP e a mãe de corte (chamados nº 8 e 9). */
+async function finishStepOf(client: PoolClient, actor: BoardActor, people: People, order: LoadedOrder, stepId: string, input: FinishInput) {
+  const orderId = order.id;
+  refuse(finishError(order, stepId, people.kanbanActor, people.teams, input.lossQuantity));
+  if (input.lossQuantity > 0) {
+    if (!input.lossReasonId) refuse('Informe o motivo da perda.');
+    const reason = (await client.query('select 1 from brsteel_pcp.loss_reasons where id = $1 and active', [input.lossReasonId])).rowCount;
+    if (!reason) refuse('Motivo de perda não encontrado.');
+  }
+  const workerId = order.steps.find(s => s.id === stepId)!.workerId;
+  // Finalizar uma OS pausada fecha a pausa no mesmo instante.
+  await client.query(`update brsteel_pcp.production_order_step_pauses set resumed_at = now(), resumed_by = $2
+    where step_id = $1 and resumed_at is null`, [stepId, actor.userId]);
+  await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now(), notes = $2 where id = $1`,
+    [stepId, input.notes]);
+  await event(client, { orderId, stepId, kind: 'finish', workerId, userId: actor.userId, payload: input.notes ? { notes: input.notes } : {} });
+  if (input.lossQuantity > 0) {
+    await client.query(`insert into brsteel_pcp.production_order_losses (order_id, step_id, quantity, reason_id, notes, created_by)
+      values ($1, $2, $3, $4, $5, $6)`, [orderId, stepId, input.lossQuantity, input.lossReasonId, input.notes, actor.userId]);
+    await event(client, { orderId, stepId, kind: 'loss', workerId, userId: actor.userId, payload: { quantity: input.lossQuantity, reasonId: input.lossReasonId } });
+  }
+  // Chamado nº 8: a OS finalizada era a última do roteiro, então a OP vai para Concluído na mesma transação.
+  if (finishCompletesOrder(order, stepId)) {
+    await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
+    await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
+    await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
+    await concludeCorteMother(client, order.parentId, actor, workerId);
+  } else {
+    await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
+  }
+  await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: stepId } });
+}
+
 export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
   return {
     async board(actor: BoardActor) {
@@ -403,34 +436,20 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
       return withOperationalWrite(pool, async client => {
         const order = await loadOrder(client, orderId, true);
         const people = await loadPeople(client, actor);
-        refuse(finishError(order, stepId, people.kanbanActor, people.teams, input.lossQuantity));
-        if (input.lossQuantity > 0) {
-          if (!input.lossReasonId) refuse('Informe o motivo da perda.');
-          const reason = (await client.query('select 1 from brsteel_pcp.loss_reasons where id = $1 and active', [input.lossReasonId])).rowCount;
-          if (!reason) refuse('Motivo de perda não encontrado.');
+        await finishStepOf(client, actor, people, order, stepId, input);
+        return result(null, 'postgres');
+      });
+    },
+
+    async finishMany(items: { orderId: string; stepId: string }[], actor: BoardActor) {
+      return withOperationalWrite(pool, async client => {
+        const orders = await loadGroup(client, items.map(i => i.orderId));
+        const people = await loadPeople(client, actor);
+        const stepOf = new Map(items.map(i => [i.orderId, i.stepId]));
+        // Finalizar em grupo é sempre sem perda e sem observação; a parte que teve perda é finalizada sozinha.
+        for (const order of orders) {
+          await inGroup(order, () => finishStepOf(client, actor, people, order, stepOf.get(order.id)!, { lossQuantity: 0, lossReasonId: null, notes: null }));
         }
-        const workerId = order.steps.find(s => s.id === stepId)!.workerId;
-        // Finalizar uma OS pausada fecha a pausa no mesmo instante.
-        await client.query(`update brsteel_pcp.production_order_step_pauses set resumed_at = now(), resumed_by = $2
-          where step_id = $1 and resumed_at is null`, [stepId, actor.userId]);
-        await client.query(`update brsteel_pcp.production_order_steps set status = 'executada', finished_at = now(), notes = $2 where id = $1`,
-          [stepId, input.notes]);
-        await event(client, { orderId, stepId, kind: 'finish', workerId, userId: actor.userId, payload: input.notes ? { notes: input.notes } : {} });
-        if (input.lossQuantity > 0) {
-          await client.query(`insert into brsteel_pcp.production_order_losses (order_id, step_id, quantity, reason_id, notes, created_by)
-            values ($1, $2, $3, $4, $5, $6)`, [orderId, stepId, input.lossQuantity, input.lossReasonId, input.notes, actor.userId]);
-          await event(client, { orderId, stepId, kind: 'loss', workerId, userId: actor.userId, payload: { quantity: input.lossQuantity, reasonId: input.lossReasonId } });
-        }
-        // Chamado nº 8: a OS finalizada era a última do roteiro, então a OP vai para Concluído na mesma transação.
-        if (finishCompletesOrder(order, stepId)) {
-          await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
-          await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
-          await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
-          await concludeCorteMother(client, order.parentId, actor, workerId);
-        } else {
-          await client.query('update brsteel_pcp.production_orders set updated_at = now() where id = $1', [orderId]);
-        }
-        await recordWriteAudit(client, { operation: 'pcp.finishStep', actor, target: { collection: 'pcp.orderSteps', id: stepId } });
         return result(null, 'postgres');
       });
     },

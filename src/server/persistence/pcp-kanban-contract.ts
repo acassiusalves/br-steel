@@ -68,6 +68,8 @@ export interface KanbanRepository {
   moveMany(orderIds: string[], target: string, actor: BoardActor, badge: string | null): Promise<OperationResult<null>>;
   start(orderId: string, stepId: string, workerId: string, actor: BoardActor): Promise<OperationResult<null>>;
   finish(orderId: string, stepId: string, input: FinishInput, actor: BoardActor): Promise<OperationResult<null>>;
+  /** Finaliza a OS indicada em cada OP, sem perda e sem observação, numa transação só: uma recusa desfaz o grupo inteiro (chamado nº 7). */
+  finishMany(items: { orderId: string; stepId: string }[], actor: BoardActor): Promise<OperationResult<null>>;
   pause(orderId: string, stepId: string, actor: BoardActor): Promise<OperationResult<null>>;
   resume(orderId: string, stepId: string, actor: BoardActor): Promise<OperationResult<null>>;
   /** Encerra a OP em qualquer coluna do quadro, com motivo; as partes ainda abertas saem junto (chamado nº 9). */

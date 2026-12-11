@@ -1177,3 +1177,37 @@ test('passar partes em grupo para o Corte com um crachá, tudo ou nada (chamado 
   await assert.rejects(kanban.moveMany(Array.from({ length: 101 }, () => crypto.randomUUID()), cortar.phase_id, asAdmin, 'G-01'), /no máximo 100/);
   assert.equal(await events(e.id, 'move'), 0);
 });
+
+test('finalizar partes em grupo: as partes e a mãe concluem, tudo ou nada (chamado nº 7)', async () => {
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const asAdmin = { userId: 'admin', source: 'web' as const, clientId: null, idempotencyKey: null, isAdmin: true };
+  const status = async (id: string) => (await pool.query('select status from brsteel_pcp.production_orders where id = $1', [id])).rows[0].status as string;
+  const stepStatus = async (id: string) => (await pool.query('select status from brsteel_pcp.production_order_steps where id = $1', [id])).rows[0].status as string;
+  const events = async (orderId: string, kind: string) => Number((await pool.query(
+    'select count(*) from brsteel_pcp.production_order_events where order_id = $1 and kind = $2', [orderId, kind])).rows[0].count);
+  const label = async (id: string) => String((await pool.query('select number from brsteel_pcp.production_orders where id = $1', [id])).rows[0].number).padStart(7, '0');
+  const { motherId, children } = await corteFamily(3);
+  // O grupo é gravado na ordem dos ids: o primeiro card é válido e o segundo traz a OS de outra OP.
+  const [first, second] = [...children].sort((x, y) => (x.id < y.id ? -1 : 1));
+
+  // Tudo ou nada: a primeira parte chegou a ser finalizada dentro da transação, que é desfeita com a recusa da segunda.
+  await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: second.id, stepId: first.stepId }], asAdmin),
+    { message: new RegExp(`^OP ${await label(second.id)}: OS não encontrada nesta OP\\. Nada foi gravado\\.$`) });
+  assert.equal(await status(first.id), 'produzindo');
+  assert.equal(await stepStatus(first.stepId), 'em_execucao');
+  assert.equal(await events(first.id, 'finish'), 0);
+
+  // As três partes juntas: cada OS termina sem perda, cada parte vai para Concluído e a mãe conclui com a última.
+  await kanban.finishMany(children.map(c => ({ orderId: c.id, stepId: c.stepId })), asAdmin);
+  for (const c of children) {
+    assert.equal(await status(c.id), 'concluido');
+    assert.equal(await stepStatus(c.stepId), 'executada');
+    assert.equal(await events(c.id, 'finish'), 1);
+    assert.equal(await events(c.id, 'loss'), 0);
+  }
+  assert.equal(await status(motherId), 'concluido');
+  assert.equal(await events(motherId, 'move'), 1);
+
+  await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id, stepId: first.stepId }], asAdmin), /mais de uma vez/);
+});
