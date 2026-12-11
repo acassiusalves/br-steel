@@ -3,7 +3,7 @@ import { GROUP_LIMIT, groupActions, groupFinishToast, groupMoveToast, groupable,
 import type { Board, BoardCard, BoardSnapshot } from '@/server/persistence/pcp-kanban-contract';
 
 const allowed = (over: Partial<BoardCard['allowed']> = {}): BoardCard['allowed'] =>
-  ({ moveTo: null, start: null, finishStepId: null, pauseStepId: null, resumeStepId: null, close: false, setUrgent: false, ...over });
+  ({ moveTo: null, moveBlocked: null, start: null, finishStepId: null, pauseStepId: null, resumeStepId: null, close: false, setUrgent: false, ...over });
 const card = (id: string, column: string, over: Partial<BoardCard> = {}): BoardCard =>
   ({ id, column, parentNumber: 7, allowed: allowed(), ...over }) as BoardCard;
 const board = (cards: BoardCard[]): Board => ({

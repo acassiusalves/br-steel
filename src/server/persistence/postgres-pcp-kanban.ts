@@ -328,6 +328,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
               paused: pauses.some(p => p.step_id === s.id && !p.resumed_at), waiting: Boolean(s.waiting) })),
           };
           const target = nextColumn(state);
+          // Chamados nº 3 e 4: a recusa vira o motivo mostrado no card, em vez de só esconder o botão.
+          const moveRefusal = target ? moveError(state, target, people.kanbanActor, people.teams) : null;
           const startable = state.steps.find(s => s.phaseId === state.phaseId && s.status === 'aberto');
           const eligible = startable ? people.workers.filter(w => !startError(state, startable.id, String(w.id),
             people.workerOps.get(String(w.id)) ?? [], Boolean(w.active), people.kanbanActor, people.teams)) : [];
@@ -359,7 +361,8 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
             totals: { runMinutes: boardSteps.reduce((n, t) => n + (t.runMinutes ?? 0), 0), waitMinutes: boardSteps.reduce((n, t) => n + (t.waitMinutes ?? 0) + t.pausedMinutes, 0) },
             losses: losses.filter(l => l.order_id === o.id).map(l => ({ quantity: Number(l.quantity), reason: String(l.reason), notes: (l.notes as string) ?? null, createdAt: iso(l.created_at)! })),
             allowed: {
-              moveTo: target && !moveError(state, target, people.kanbanActor, people.teams) ? target : null,
+              moveTo: target && !moveRefusal ? target : null,
+              moveBlocked: moveRefusal,
               start: startable && eligible.length ? { stepId: startable.id, workers: eligible.map(w => ({ id: String(w.id), name: String(w.name) })) } : null,
               finishStepId: running && !finishError(state, running.id, people.kanbanActor, people.teams, 0) ? running.id : null,
               pauseStepId: running && !pauseError(state, running.id, true, people.kanbanActor, people.teams) ? running.id : null,

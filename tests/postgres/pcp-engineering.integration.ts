@@ -313,6 +313,11 @@ test('Kanban de OPs: líder move, membro executa, perda reduz a quantidade e o c
   let c = await card();
   assert.equal(c.column, 'a_produzir');
   assert.equal(c.allowed.moveTo, check.phaseId);
+  // Chamados nº 3 e 4: quem não lidera a fase vê o motivo no lugar do botão; quem lidera, não.
+  assert.equal(c.allowed.moveBlocked, null);
+  const seenByOutsider = (await kanban.board(outsider)).data.cards.find(x => x.id === orderId)!;
+  assert.equal(seenByOutsider.allowed.moveTo, null);
+  assert.match(seenByOutsider.allowed.moveBlocked ?? '', /^Só o líder (da equipe|das equipes) .*Equipe K.* passa este card\.$/);
   await assert.rejects(kanban.move(orderId, check.phaseId, outsider), /líder/);
   const beforeMove = counted.count();
   await countedKanban.move(orderId, check.phaseId, asLider);

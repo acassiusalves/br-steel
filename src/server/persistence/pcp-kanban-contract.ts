@@ -38,6 +38,8 @@ export type BoardCard = {
   /** O que o usuário logado pode fazer neste card agora. */
   allowed: {
     moveTo: string | null; start: { stepId: string; workers: { id: string; name: string }[] } | null; finishStepId: string | null;
+    /** Por que o card não passa adiante, quando há próxima coluna mas o usuário não pode movê-lo (chamados nº 3 e 4). */
+    moveBlocked: string | null;
     /** OS em execução que o usuário pode pausar ou retomar. */
     pauseStepId: string | null; resumeStepId: string | null;
     /** O administrador pode encerrar a OP, em qualquer coluna do quadro (chamado nº 9). */
