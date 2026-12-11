@@ -18,7 +18,7 @@ import { McpConnectionCard } from '@/components/mcp-connection-card';
 
 export default function PerfilPageClient() {
     // Usa dados do AuthContext - sem fetch adicional
-    const { user, updateUser, refreshPermissions } = useAuth();
+    const { user, updateUser, refreshPermissions, permissions, inactivePages } = useAuth();
     const router = useRouter();
     const next = safeOAuthReturnPath(useSearchParams().get('next'));
     const [isSaving, setIsSaving] = React.useState(false);
@@ -68,7 +68,7 @@ export default function PerfilPageClient() {
                 await refreshPermissions();
                 if (next) router.replace(next);
                 // O líder da fábrica segue direto para o quadro de OPs, a única tela dele.
-                else if (data.user?.role === PRODUCTION_ROLE) router.replace(homePath(PRODUCTION_ROLE));
+                else if (data.user?.role === PRODUCTION_ROLE) router.replace(homePath(PRODUCTION_ROLE, permissions, inactivePages));
             }
 
 

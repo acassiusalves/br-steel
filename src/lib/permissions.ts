@@ -15,9 +15,6 @@ export const availableRoles = [
  */
 export const PRODUCTION_ROLE = 'Produção';
 export const FIXED_ACCESS_ROLES: readonly string[] = [PRODUCTION_ROLE];
-/** Primeira tela depois do login. */
-export const homePath = (role: string | undefined) => (role === PRODUCTION_ROLE ? '/producao/quadro' : '/vendas?tab=dashboard');
-
 export const pagePermissions: Record<string, string[]> = {
     '/vendas': ['Administrador', 'Vendedor'],
     '/producao': ['Administrador', 'Operador'],
@@ -40,3 +37,22 @@ export const pagePermissions: Record<string, string[]> = {
     '/reportes': ['Administrador'],
     '/meus-reportes': ['Administrador', 'Vendedor', 'Operador', 'Produção'],
 };
+
+/**
+ * Primeira tela depois do login (chamados nº 3 e 4): a preferida do papel, se ele a abre; senão, a primeira página
+ * que ele abre na ordem de `pagePermissions`; senão, o perfil. "Abre" segue `canAccessPage`
+ * (`src/server/access/policy.ts`): página conhecida e ativa, e o papel na lista dela, ou Administrador. Os papéis de
+ * acesso fixo usam a tabela do código, e não a das configurações.
+ */
+export function homePath(role: string | undefined, permissions: Record<string, string[]> = pagePermissions,
+  inactivePages: readonly string[] = []): string {
+  const table = role !== undefined && FIXED_ACCESS_ROLES.includes(role) ? pagePermissions : permissions;
+  const opens = (href: string) => {
+    const page = href.split('?')[0];
+    return Object.hasOwn(pagePermissions, page) && !inactivePages.includes(page)
+      && (role === 'Administrador' || (role !== undefined && (table[page]?.includes(role) ?? false)));
+  };
+  const preferred = role === PRODUCTION_ROLE || role === 'Operador' ? '/producao/quadro' : '/vendas?tab=dashboard';
+  if (opens(preferred)) return preferred;
+  return Object.keys(pagePermissions).find(page => page !== '/perfil' && opens(page)) ?? '/perfil';
+}
