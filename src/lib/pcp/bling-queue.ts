@@ -26,9 +26,13 @@ export function blingQueueWeeks(from: string, to: string): number {
 
 const TIER_ORDER: Record<BlingQueueTier, number> = { zerado: 0, abaixo_minimo: 1, sem_historico: 2 };
 
+export function needsReplenishment(stock: number, minimum: number) {
+  return stock <= 0 || stock < minimum;
+}
+
 export function calculateBlingQueue(rows: readonly BlingQueueCandidate[], { weeks, factor }: { weeks: number; factor: number }) {
   return rows.flatMap(row => {
-    if (row.stock > 0 && row.stock >= row.min) return [];
+    if (!needsReplenishment(row.stock, row.min)) return [];
     const tier: BlingQueueTier = row.sold === 0 ? 'sem_historico' : row.stock <= 0 ? 'zerado' : 'abaixo_minimo';
     const average = row.sold / weeks;
     return [{
