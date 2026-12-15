@@ -1,10 +1,10 @@
 import 'server-only';
 import type { Pool } from 'pg';
-import { blingQueueWeeks, calculateBlingQueue, resolveBlingQueueCategories } from '@/lib/pcp/bling-queue';
+import { blingQueueWeeks, calculateBlingQueue, needsReplenishment, resolveBlingQueueCategories } from '@/lib/pcp/bling-queue';
 import { pickSheet, type SheetOption } from '@/lib/pcp/op-generator';
 import type { BlingReader, QueueBlingProduct } from '@/server/integrations/bling-catalog';
 import { OperationError, result } from '@/server/operations/common';
-import type { BlingQueueProgress, GenerationPreview, PreviewInput } from './pcp-orders-contract';
+import type { BlingQueueProgress, GenerationPreview, PreviewInput, QueueIssue, QueuePendingProduct } from './pcp-orders-contract';
 import { issueQueuePreviewToken } from './pcp-queue-preview-token';
 import type { SalesInvoices } from './postgres-sales-invoices';
 import { withOperationalWrite } from './postgres-write';
@@ -107,12 +107,21 @@ export async function previewBlingQueue(pool: Pool, bling: BlingReader, readDema
 
   const { products, catalogSyncedAt, unchecked } = await loadCatalog(pool, [...fiscal.sold.keys()].sort(), queueProducts, actor, progress);
   if (unchecked) warnings.push(`${unchecked} cadastros do Bling precisam ser atualizados por quem pode gerar OPs.`);
-  const candidates = products.filter(p => p.active && p.category_id && inox.ids.has(p.category_id) &&
-    (p.format !== 'E' || p.structure_stock_type === 'F'));
-  progress({ stage: 'stock', total: candidates.length });
+  const physical = products.filter(p => p.active && (p.format !== 'E' || p.structure_stock_type === 'F'));
+  const inCategory = (p: CatalogRow) => Boolean(p.category_id && inox.ids.has(p.category_id));
+  const candidates = physical.filter(inCategory);
+  const outside = physical.filter(p => !inCategory(p));
+  progress({ stage: 'stock', total: physical.length });
   let balances: Awaited<ReturnType<typeof queueBalances>>;
   try { balances = candidates.length ? await queueBalances(candidates.map(p => Number(p.bling_id))) : new Map(); }
   catch { throw new OperationError('BLING_UNAVAILABLE', 'Não foi possível ler o depósito Estoque no Bling.', 503); }
+
+  // A consulta complementar não deve impedir o cálculo nem autorizar itens no lote.
+  let outsideBalances: Awaited<ReturnType<typeof queueBalances>> = new Map();
+  if (outside.length) {
+    try { outsideBalances = await queueBalances(outside.map(p => Number(p.bling_id))); }
+    catch { warnings.push('Não foi possível conferir o estoque dos produtos fora das categorias da fila. Recalcule para tentar novamente.'); }
+  }
 
   progress({ stage: 'sheets' });
   const { sheets, open } = await loadOrdersAndSheets();
@@ -129,13 +138,32 @@ export async function previewBlingQueue(pool: Pool, bling: BlingReader, readDema
   const suggestions = rows.map(row => ({
     ...row, max: 0, minMaxQuantity: 0, sheet: pickSheet(sheets.get(row.sku) ?? []),
   }));
-  const noStock = planningRows.filter(row => row.stockSource === 'total' || row.stockSource === 'ausente');
-  if (noStock.length) warnings.push(`Saldo do depósito Estoque não confirmado. Fora da seleção do lote: ${noStock.map(row => row.sku).join(', ')}.`);
+  const categoryNames = new Map(listedCategories.map(c => [String(c.id), c.descricao]));
+  const pendingProducts: QueuePendingProduct[] = [];
+  for (const p of physical) {
+    const sold = fiscal.sold.get(p.sku) ?? 0;
+    if (sold <= 0) continue;
+    const included = inCategory(p);
+    const balance = (included ? balances : outsideBalances).get(Number(p.bling_id));
+    const stock = balance?.source === 'virtual' || balance?.source === 'fisico' ? balance.value : null;
+    const min = Number(p.stock_min ?? 0);
+    if (stock !== null && !needsReplenishment(stock, min)) continue;
+    const issues: QueueIssue[] = [];
+    if (!included) issues.push('category');
+    if (!pickSheet(sheets.get(p.sku) ?? [])) issues.push('sheet');
+    if (stock === null) issues.push('balance');
+    if (issues.length) pendingProducts.push({
+      sku: p.sku, description: p.name ?? p.sku, sold, stock, min, issues,
+      category: p.category_id ? categoryNames.get(p.category_id) || 'Categoria ' + p.category_id : null,
+    });
+  }
+  pendingProducts.sort((a, b) => Number(a.stock === null) - Number(b.stock === null)
+    || b.sold - a.sold || a.sku.localeCompare(b.sku));
 
   const eligibleSheets = suggestions.flatMap(row => row.sheet && (row.stockSource === 'virtual' || row.stockSource === 'fisico')
     ? [row.sheet.id] : []);
   const preview: GenerationPreview = {
-    ...input, suggestions, warnings, notes: [], catalogSyncedAt: catalogSyncedAt ?? '',
+    ...input, suggestions, pendingProducts, warnings, notes: [], catalogSyncedAt: catalogSyncedAt ?? '',
     weeks, categories: inox.names, ignored: fiscal.ignored, invoiceCount: fiscal.invoiceCount,
     previewToken: actor && covered && eligibleSheets.length ? issueQueuePreviewToken(input, actor, eligibleSheets) : undefined,
   };

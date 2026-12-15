@@ -8,8 +8,14 @@ export type { OrderKind, OrderSuggestion, PlanLine };
 
 export type PreviewInput = { kind: OrderKind; from: string; to: string; factor: number; policy?: 'bling' };
 export type BlingQueueProgress = { stage: 'sales' | 'catalog' | 'stock' | 'sheets'; completed?: number; total?: number };
+export type QueueIssue = 'category' | 'sheet' | 'balance';
+export type QueuePendingProduct = {
+  sku: string; description: string; sold: number; stock: number | null; min: number;
+  category: string | null; issues: QueueIssue[];
+};
 export type GenerationPreview = PreviewInput & {
   suggestions: OrderSuggestion[];
+  pendingProducts?: QueuePendingProduct[];
   /** Avisos que pedem atenção ou ação (dados atrasados, cadastro incompleto). */
   warnings: string[];
   /** Informações sem ação, mostradas só nos detalhes da tela (por exemplo, SKUs sem venda no período). */

@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import * as svc from '@/services/production-orders-service';
+import QueuePendingProducts from './QueuePendingProducts';
 import ManualOrderTab from './ManualOrderTab';
 import SalesOrderTab from './SalesOrderTab';
 import {
@@ -266,6 +267,9 @@ function Generator({ onCreated }: { onCreated: () => void }) {
               </div>
             )}
             {preview.warnings.map((warning, i) => <p key={i} className="text-sm text-amber-700 dark:text-amber-400">{warning}</p>)}
+            {mode === 'bling' && preview.pendingProducts && preview.pendingProducts.length > 0 && (
+              <QueuePendingProducts products={preview.pendingProducts} />
+            )}
             {withoutStructure.length > 0 && (
               <details className="text-sm text-muted-foreground">
                 <summary className="w-fit cursor-pointer select-none">
