@@ -1,17 +1,19 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import {ProductGrid} from './ProductGrid';
+import {ProductEditor} from './ProductEditor';
+import {Pager} from '../estoque/acabados/Pager';
+import {DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuTrigger} from '@/components/ui/dropdown-menu';
 import { useSearchParams } from "next/navigation";
-import { useOperations, combinedCatalog, CatalogDetails, createIndex, exportRows } from "./operational-catalog";
-import { money } from "../estoque/acabados/controls";
+import { useOperations, combinedCatalog, createIndex, exportRows } from "./operational-catalog";
+
 import {
   AlertCircle,
-  ArrowUpDown,
+  ChevronDown, Filter, PlusCircle, Rows3, Layers,
   Boxes,
   CheckCircle2,
-  Eye,
-  FileText,
+
   FilterX,
   Link2,
   ListChecks,
@@ -20,7 +22,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
+
   Trash2,
   TriangleAlert,
   WandSparkles,
@@ -176,33 +178,6 @@ function QualityBadge({ status, score }: { status: ProductQualityStatus; score: 
   );
 }
 
-function StatCard({
-  title,
-  value,
-  description,
-  icon: Icon,
-  isLoading,
-}: {
-  title: string;
-  value: string;
-  description: string;
-  icon: React.ElementType;
-  isLoading: boolean;
-}) {
-  return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-        <CardTitle className="text-sm font-medium">{title}</CardTitle>
-        <Icon className="h-4 w-4 text-muted-foreground" />
-      </CardHeader>
-      <CardContent>
-        {isLoading ? <Skeleton className="h-8 w-20" /> : <div className="text-2xl font-bold">{value}</div>}
-        <p className="text-xs text-muted-foreground">{description}</p>
-      </CardContent>
-    </Card>
-  );
-}
-
 function DetailItem({ label, value }: { label: string; value?: React.ReactNode }) {
   const displayValue = value === null || value === undefined || value === "" ? "-" : value;
 
@@ -217,12 +192,15 @@ function DetailItem({ label, value }: { label: string; value?: React.ReactNode }
 export default function ProdutosClient() {
   const params = useSearchParams();
   const [area, setArea] = React.useState(params.get("aba") || "catalogo");
-  const [expanded, expand] = React.useState("");
-  const [scope, setScope] = React.useState(params.get("situacao") || ALL);
+  const [editing, edit] = React.useState<string|null>(null);
+  const [filters, showFilters] = React.useState(false);
+  const [selected, select] = React.useState(new Set<string>());
+  const [situation, setScope] = React.useState(params.get("situacao"));
   const [from, setFrom] = React.useState(params.get("de") || "");
   const [to, setTo] = React.useState(params.get("ate") || "");
   const [revision, refresh] = React.useState(0);
   const { info, error: stockError } = useOperations(from, to, revision);
+  const scope = situation ?? (info?.preview ? "bling" : ALL);
   const index = React.useMemo(() => createIndex(info), [info]);
   const [sheetResult, setSheetResult] = React.useState<BrSteelProductsSheetResult | null>(null);
   const [associationOverview, setAssociationOverview] = React.useState<AssociationOverview | null>(null);
@@ -260,10 +238,10 @@ export default function ProdutosClient() {
     for (const [key, value] of Object.entries({q: searchTerm, tipo: productTypeFilter, abaFicha: sourceSheetFilter,
       instalacao: installationFilter, material: materialFilter, qualidade: qualityFilter, situacao: scope,
       aba: area, de: from, ate: to, ordem: sortMode})) {
-      if (value && value !== ALL) query.set(key, value);
+      if (value && (value !== ALL || (key === "situacao" && situation))) query.set(key, value);
     }
     window.history.replaceState(null, "", "?"+query);
-  }, [searchTerm, productTypeFilter, sourceSheetFilter, installationFilter, materialFilter, qualityFilter, scope, area, from, to, sortMode]);
+  }, [searchTerm, productTypeFilter, sourceSheetFilter, installationFilter, materialFilter, qualityFilter, scope, situation, area, from, to, sortMode]);
 
   const loadProducts = React.useCallback(async (refreshing = false) => {
     if (refreshing) {
@@ -317,7 +295,7 @@ export default function ProdutosClient() {
   const filterOptions = React.useMemo(
     () => ({
       sourceSheets: sheetResult?.sourceSheets ?? [],
-      productTypes: uniqueOptions(products.map((product) => product.productType)),
+      productTypes: uniqueOptions(products.filter(p=>p.sourceSheets.length).map((product) => product.productType)),
       installations: uniqueOptions(products.map((product) => product.installationType)),
       materials: uniqueOptions(products.map((product) => product.material)),
     }),
@@ -383,9 +361,13 @@ export default function ProdutosClient() {
     const filtered = products.filter((product) => {
       const ref = index.get(product.sku);
       const stat = associationStatsBySku.get(product.sku);
-      const haystack = normalize([product.searchText, ref?.p?.name, ref?.b?.name, ref?.b?.gtin, ref?.p?.gtin, ref?.p?.group, ...(stat?.associatedSkus ?? []), ...(stat?.listingSkus ?? []), ...(stat?.kitSkus ?? [])].join(" "));
+      const haystack = normalize([product.searchText, ref?.b?.id, ref?.p?.name, ref?.b?.name, ref?.b?.gtin, ref?.p?.gtin, ref?.p?.group, ...(stat?.associatedSkus ?? []), ...(stat?.listingSkus ?? []), ...(stat?.kitSkus ?? [])].join(" "));
       const matchesSearch = !normalizedSearch || normalizedSearch.split(/\s+/).every(word => haystack.includes(word));
-      if (scope === "conflito" && !ref?.conflict) return false;
+      if (scope === "conflito" && !ref?.conflict && !ref?.b?.ambiguous) return false;
+      if (scope === "sem-sku" && !ref?.b?.unkeyed) return false;
+      if (scope === "fabrica" && !ref?.b?.factory) return false;
+      if (scope === "inativo" && ref?.b?.status !== "Inativo") return false;
+      if (scope === "excluido" && ref?.b?.status !== "Excluído") return false;
       if (scope === "local" && ref?.p?.owner !== "local") return false;
       if (scope === "bling" && !ref?.b?.active) return false;
       if (scope === "pendente" && ref?.b?.active) return false;
@@ -415,19 +397,8 @@ export default function ProdutosClient() {
     });
   }, [installationFilter, materialFilter, productTypeFilter, products, qualityFilter, searchTerm, sortMode, sourceSheetFilter, index, scope, associationStatsBySku, info]);
 
-  const stats = React.useMemo(() => {
-    const total = filteredProducts.length;
-    const typeCount = new Set(filteredProducts.map((product) => product.productType).filter(Boolean)).size;
-    const withGtin = filteredProducts.filter((product) => product.gtin).length;
-    const averageScore = total
-      ? Math.round(filteredProducts.reduce((sum, product) => sum + product.completenessScore, 0) / total)
-      : 0;
-    const toReview = filteredProducts.filter((product) => product.qualityStatus !== "complete").length;
-
-    return { total, typeCount, withGtin, averageScore, toReview };
-  }, [filteredProducts]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const chosen = filteredProducts.filter(p => selected.has(p.id));
+  const exportable = chosen.length ? chosen : filteredProducts;
   const paginatedProducts = filteredProducts.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const hasActiveFilters = scope !== ALL || from || to ||
     searchTerm ||
@@ -621,44 +592,34 @@ export default function ProdutosClient() {
     }
   };
 
-  const fetchedAt = sheetResult?.fetchedAt
-    ? new Intl.DateTimeFormat("pt-BR", {
-        dateStyle: "short",
-        timeStyle: "short",
-      }).format(new Date(sheetResult.fetchedAt))
-    : "-";
   const unmatchedDescription =
     unmatchedFilter === "all"
       ? `${unmatchedReviewCounts.all} SKU(s) únicos em ${associationOverview?.unlinkedListings ?? 0} anúncio(s) sem vínculo.`
       : `${filteredUnmatchedListingGroups.length} de ${unmatchedReviewCounts.all} SKU(s) únicos em ${unmatchedReviewFilterLabels[unmatchedFilter].toLowerCase()}.`;
-  const reviewDescription =
-    stats.toReview === 1 ? "1 item precisa revisão" : `${stats.toReview} itens precisam revisão`;
   const associationDialogStat = associationProduct ? associationStatsBySku.get(associationProduct.sku) : null;
   const associationDialogSkus = parseSkuList(associationText);
 
   return (
     <DashboardLayout>
-      <div className="flex-1 space-y-6 p-4 pt-6 md:p-8">
-        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-          <div>
-            <h2 className="text-3xl font-bold tracking-tight">Produtos</h2>
-            <p className="text-muted-foreground">
-              Cadastro técnico, vínculos comerciais e disponibilidade dos produtos acabados.
-            </p>
+      <main className="ops-page max-w-7xl md:px-8">
+        <div className="ops-row">
+          <div className="flex items-baseline gap-3">
+            <h1 className="ops-title">Produtos</h1>
+            <span className="text-sm text-muted-foreground">{filteredProducts.length.toLocaleString("pt-BR")} de {products.length.toLocaleString("pt-BR")}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {info && <Button asChild><Link href="/estoque?tab=acabados">Acabados e picking</Link></Button>}
-            <Badge variant="outline" className="h-10 gap-2 rounded-md px-3 font-medium">
-              <FileText className="h-4 w-4" />
-              Planilha · {fetchedAt}
-            </Badge>
-            <Button variant="outline" onClick={refreshAll} disabled={isLoading || isRefreshing || isAssociationsLoading}>
-              <RefreshCw className={`mr-2 h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
-              Atualizar
-            </Button>
+          <div className="flex gap-2 flex-wrap">
+            {info?.admin && <Button onClick={()=>edit("")} disabled={!info.ledger}><PlusCircle/>Novo produto</Button>}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><Button variant="outline">Mais ações<ChevronDown/></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={refreshAll} disabled={isLoading || isRefreshing || isAssociationsLoading}><RefreshCw className="mr-2 size-4"/>Atualizar</DropdownMenuItem>
+                <DropdownMenuItem onSelect={()=>setArea("pendencias")}>Pendências e vínculos ({unmatchedListingGroups.length})</DropdownMenuItem>
+                <DropdownMenuItem disabled={!exportable.length} onSelect={()=>exportRows(exportable,index,!!info?.admin)}>Exportar CSV ({exportable.length})</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
-
+        {editing!==null && info?.admin && <ProductEditor initial={editing} data={info} close={()=>edit(null)} refresh={()=>refresh(n=>n+1)}/>}
         {error && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -681,48 +642,7 @@ export default function ProdutosClient() {
         )}
 
         {(stockError || info?.warnings.length) ? <Alert><AlertDescription>{stockError || info?.warnings.join(" ")}</AlertDescription></Alert> : null}
-        <nav className="flex flex-wrap gap-2">
-          <Button variant={area !== "pendencias" ? "default" : "outline"} onClick={() => setArea("catalogo")}>Catálogo</Button>
-          <Button variant={area === "pendencias" ? "default" : "outline"} onClick={() => setArea("pendencias")}>Pendências e vínculos ({unmatchedListingGroups.length})</Button>
-        </nav>
-        {area !== "pendencias" && <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-          <StatCard
-            title="Produtos"
-            value={String(stats.total)}
-            description="No filtro atual"
-            icon={Package}
-            isLoading={isLoading}
-          />
-          <StatCard
-            title="Tipos"
-            value={String(stats.typeCount)}
-            description="Categorias distintas na planilha"
-            icon={ArrowUpDown}
-            isLoading={isLoading}
-          />
-          <StatCard
-            title="Bling"
-            value={String(filteredProducts.filter(p => index.get(p.sku)?.b?.active).length)}
-            description="SKUs ativos confirmados"
-            icon={Link2}
-            isLoading={isAssociationsLoading}
-          />
-          <StatCard
-            title="Com GTIN"
-            value={`${stats.withGtin}/${stats.total || 0}`}
-            description="Produtos com código de embalagem"
-            icon={ShieldCheck}
-            isLoading={isLoading}
-          />
-          <StatCard
-            title="Qualidade média"
-            value={`${stats.averageScore}%`}
-            description={reviewDescription}
-            icon={CheckCircle2}
-            isLoading={isLoading}
-          />
-        </div>}
-
+        {area==="pendencias" && <Button variant="outline" onClick={()=>setArea("catalogo")}>Voltar aos produtos</Button>}
         {area === "pendencias" ? <>
         <div className="flex flex-wrap gap-2">
           {[["conflito","Conflitos"],["pendente","Sem Bling ativo"],["planilha","Sem planilha"],["kit","Kits"],...(info?.admin ? [["sem-custo","Sem custo"],["sem-ficha","Sem ficha"]] : [])].map(([value,label])=>
@@ -947,34 +867,25 @@ export default function ProdutosClient() {
         </Card>
 
         </> : (
-        <Card>
-          <CardHeader className="space-y-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <CardTitle>Lista de Produtos</CardTitle>
-                <CardDescription>
-                  {filteredProducts.length} de {products.length} produtos encontrados.
-                </CardDescription>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Button variant="outline" disabled={!filteredProducts.length} onClick={() => exportRows(filteredProducts,index,!!info?.admin)}>Exportar CSV</Button>
-                <Button variant="outline" onClick={clearFilters} disabled={!hasActiveFilters}>
-                  <FilterX className="mr-2 h-4 w-4" />
-                  Limpar
-                </Button>
-              </div>
+        <section className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {[[ALL,"Todos"],["bling","Ativos"],["local","Estoque local"],["kit","Kits"],...(info?.preview?[["fabrica","Linha oficial"],["inativo","Inativos"],["sem-sku","Sem SKU"]]:[["baixo","Abaixo do mínimo"]])].map(([value,label])=>
+              <Button key={value} className="rounded-full h-8" size="sm" aria-pressed={scope===value} variant={scope===value?"default":"outline"} onClick={()=>setScope(value)}>{label}</Button>)}
+          </div>
+          <div className="ops-row">
+            <div className="relative flex-1 min-w-56">
+              <Search className="absolute left-3 top-3 size-4 text-muted-foreground" />
+              <Input value={searchTerm} onChange={e=>setSearchTerm(e.target.value)} placeholder="Buscar por nome, SKU, SKU filho, EAN ou título…" className="pl-9" />
             </div>
-
-            <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-7">
-              <div className="relative md:col-span-2">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="SKU, GTIN, anúncio, material, NCM ou SEO…"
-                  className="pl-8"
-                />
-              </div>
+            <Button variant="outline" aria-expanded={filters} onClick={()=>showFilters(!filters)}><Filter/>Filtros</Button>
+            {hasActiveFilters && <Button variant="ghost" size="icon" title="Limpar filtros" aria-label="Limpar filtros" onClick={clearFilters}><FilterX/></Button>}
+            <div className="flex bg-muted rounded-md p-1">
+              <Button size="sm" className="h-8" variant={sortMode!=="group"?"outline":"ghost"} onClick={()=>setSortMode("sku")}><Rows3/>Lista</Button>
+              <Button size="sm" className="h-8" variant={sortMode==="group"?"outline":"ghost"} onClick={()=>setSortMode("group")}><Layers/>Agrupado</Button>
+            </div>
+          </div>
+          {filters && <div className="ops-panel p-4 space-y-3">
+            <div className="grid gap-2 md:grid-cols-3 xl:grid-cols-5">
               <Select value={sourceSheetFilter} onValueChange={setSourceSheetFilter}>
                 <SelectTrigger>
                   <SelectValue placeholder="Aba" />
@@ -1041,7 +952,7 @@ export default function ProdutosClient() {
 
             <div className="flex flex-wrap items-end gap-2">
               <label className="grid gap-1 text-xs">Situação<select className="h-10 rounded-md border bg-background px-3 text-sm" value={scope} onChange={e=>setScope(e.target.value)}>
-                <option value="all">Todas</option><option value="bling">Bling ativo</option><option value="local">Estoque local</option><option value="baixo">Abaixo do mínimo</option><option value="conflito">Conflito</option><option value="pendente">Sem Bling ativo</option><option value="planilha">Sem planilha</option><option value="kit">Kits</option>
+                <option value="all">Todas</option>{info?.preview&&<><option value="fabrica">Linha oficial</option><option value="inativo">Inativos</option><option value="excluido">Excluídos</option><option value="sem-sku">Sem SKU</option></>}<option value="bling">Bling ativo</option><option value="local">Estoque local</option><option value="baixo">Abaixo do mínimo</option><option value="conflito">Conflito</option><option value="pendente">Sem Bling ativo</option><option value="planilha">Sem planilha</option><option value="kit">Kits</option>
                 {info?.admin && <><option value="sem-custo">Sem custo</option><option value="sem-ficha">Sem ficha</option></>}
               </select></label>
               <label className="grid gap-1 text-xs">Vendas de<Input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
@@ -1060,148 +971,16 @@ export default function ProdutosClient() {
                 </SelectContent>
               </Select>
             </div>
-          </CardHeader>
-
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[92px]">Produto</TableHead>
-                  <TableHead>SKU</TableHead>
-                  <TableHead>Tipo</TableHead>
-                  <TableHead>Vínculo</TableHead>
-                  <TableHead>Saldo agora</TableHead>
-                  <TableHead>Em produção agora</TableHead>
-                  <TableHead>{info?.admin ? "Custo Bling" : "Material"}</TableHead>
-                  <TableHead>Anúncios ML</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Ações</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {isLoading ? (
-                  Array.from({ length: 6 }).map((_, index) => (
-                    <TableRow key={index}>
-                      <TableCell><Skeleton className="h-12 w-12" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-28" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-36" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-44" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-32" /></TableCell>
-                      <TableCell><Skeleton className="ml-auto h-5 w-20" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-24" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-24" /></TableCell>
-                      <TableCell><Skeleton className="h-6 w-24" /></TableCell>
-                      <TableCell><Skeleton className="ml-auto h-8 w-8" /></TableCell>
-                    </TableRow>
-                  ))
-                ) : paginatedProducts.length > 0 ? (
-                  paginatedProducts.map((product, position) => {
-                    const previous = paginatedProducts[position - 1];
-                    const ref = index.get(product.sku);
-                    const associationStat = associationStatsBySku.get(product.sku);
-                    const associatedCount = associationStat?.associatedSkus.length ?? 0;
-                    const linkedCount = associationStat?.totalListings ?? 0;
-                    const kitCount = associationStat?.kitListings ?? 0;
-
-                    return (
-                      <React.Fragment key={product.id}>
-                      {sortMode==="group" && (!previous || (ref?.p?.group || product.productType) !== (index.get(previous.sku)?.p?.group || previous.productType)) && <TableRow className="bg-muted"><TableCell colSpan={10}>{ref?.p?.group || product.productType || "Sem grupo"}</TableCell></TableRow>}
-                      <TableRow>
-                        <TableCell>
-                          <Button size="icon" variant="outline" aria-expanded={expanded===product.id} aria-label={"Expandir "+product.sku} onClick={()=>expand(expanded===product.id?"":product.id)}>{expanded===product.id?"−":"+"}</Button>
-                        </TableCell>
-                        <TableCell>
-                          <div className="font-semibold text-zinc-900">{product.sku || "-"}</div>
-                          <div className="text-xs text-muted-foreground">{product.gtin || "Sem GTIN"}</div>
-                          <div className="mt-1 text-xs text-muted-foreground">{product.sourceSheets.join(", ")}</div>
-                        </TableCell>
-                        <TableCell className="max-w-[220px]">
-                          <div className="font-medium">{product.productType || "-"}</div>
-                          <div className="text-xs text-muted-foreground">{product.installationType || "-"}</div>
-                        </TableCell>
-                        <TableCell>{ref?.label ?? "Sem confirmação"}</TableCell>
-                        <TableCell>{ref?.stock ?? "—"}<p className="text-xs text-muted-foreground">{ref?.p?.owner==="local"?"Local":ref?.p?"Virtual · Dep. "+ref.p.deposit:"Virtual total"}</p></TableCell>
-                        <TableCell>{info?.canReceive ? ref?.production ?? "—" : "—"}</TableCell>
-                        <TableCell>{info?.admin ? money(ref?.cost) : product.material}</TableCell>
-                        <TableCell>
-                          <div className="text-sm font-medium">{linkedCount}</div>
-                          <div className="text-xs text-muted-foreground">
-                            {associationStat?.exactListings ?? 0} exato · {associatedCount} assoc.
-                            {kitCount ? ` · ${kitCount} kit` : ""}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <QualityBadge status={product.qualityStatus} score={product.completenessScore} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              disabled={!product.sourceSheets.length}
-                              onClick={() => openAssociationDialog(product)}
-                              title="Associar SKUs de anúncios"
-                              aria-label={`Associar SKUs de anúncios a ${product.sku}`}
-                            >
-                              <Link2 className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => setSelectedProduct(product)}
-                              title="Ver detalhes"
-                              aria-label={`Ver detalhes de ${product.sku}`}
-                            >
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                      {expanded===product.id && <TableRow><TableCell colSpan={10}>
-                        <div className="p-3 text-sm">{product.material} · {formatDimensions(product)} · {formatNumber(product.grossWeightKg," kg")} · NCM {product.ncm || "—"} · CEST {product.cest || "—"}</div>
-                        {info && <CatalogDetails info={info} sku={product.sku} index={index}/>}
-                      </TableCell></TableRow>}
-                      </React.Fragment>
-                    );
-                  })
-                ) : (
-                  <TableRow>
-                    <TableCell colSpan={10} className="h-24 text-center">
-                      Nenhum produto encontrado.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-
-            {!isLoading && filteredProducts.length > 0 && (
-              <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-muted-foreground">
-                  Página {currentPage} de {totalPages}
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
-                    disabled={currentPage === 1}
-                  >
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
-                    disabled={currentPage === totalPages}
-                  >
-                    Próxima
-                  </Button>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
+          </div>}
+          {!!chosen.length && <Button variant="outline" size="sm" onClick={()=>select(new Set())}>Limpar seleção ({chosen.length})</Button>}
+          <div className="ops-panel overflow-hidden">
+            {isLoading && !info ? <Skeleton className="h-48"/> : <>
+              <ProductGrid rows={paginatedProducts} info={info} index={index} grouped={sortMode==="group"} stats={associationStatsBySku}
+                selected={selected} setSelected={select} edit={edit} details={setSelectedProduct} associate={openAssociationDialog}/>
+              <Pager total={filteredProducts.length} page={currentPage} size={PAGE_SIZE} set={setCurrentPage}/>
+            </>}
+          </div>
+        </section>
         )}
         <Dialog open={!!parentPickerGroup} onOpenChange={(open) => !open && setParentPickerGroup(null)}>
           <DialogContent className="sm:max-w-xl">
@@ -1540,7 +1319,7 @@ export default function ProdutosClient() {
             )}
           </DialogContent>
         </Dialog>
-      </div>
+      </main>
     </DashboardLayout>
   );
 }

@@ -128,6 +128,11 @@ export type Production = {
 export type Needed = { sku: string; quantity: number; orderSku: string };
 export type Balance = { physical: number | null; virtual: number | null; asOf: string };
 export type CatalogItem = {
+  status?: string;
+  ambiguous?: boolean;
+  unkeyed?: boolean;
+  factory?: boolean;
+  locations?: { id: number; name: string; physical: number | null; virtual: number | null }[];
   sku: string;
   id: number;
   name: string;
@@ -145,6 +150,7 @@ export type CatalogItem = {
   cost?: number;
 };
 export type Overview = State & {
+  preview?: { orders: string[]; deposit: number };
   canSend: boolean;
   balances: { sku: string; balance: Balance }[];
   ops: Production[];

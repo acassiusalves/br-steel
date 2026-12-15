@@ -1,5 +1,6 @@
 "use client";
 
+import { OperationsHeader } from "./operations-header";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -398,6 +399,17 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   const canReport = Boolean(user) && !inactivePages.includes("/meus-reportes")
     && (user?.role === "Administrador" || permissions["/meus-reportes"]?.includes(user?.role ?? "") === true);
   const userInitial = displayName.trim().charAt(0).toUpperCase() || "U";
+
+  if (["/produtos", "/estoque", "/estoque/lotes", "/etiquetas", "/picking"].includes(pathname)) {
+    return (
+      <div className="ops-shell min-h-screen bg-background text-foreground">
+        <OperationsHeader items={navItems} name={displayName} home={homeHref} report={canReport}
+          logout={handleLogout} manage={user?.role === "Administrador" || user?.role === "Operador"} />
+        {children}
+        {canReport && <FloatingReportButton />}
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-[#FAFAFA] font-sans text-[hsl(var(--foreground))]">

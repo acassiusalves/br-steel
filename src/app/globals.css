@@ -89,3 +89,40 @@
     --sidebar-ring: 4 78% 52%;
   }
 }
+
+/* Estende o tema operacional aos menus e diálogos renderizados em portais. */
+body:has(.ops-shell) {
+  --background: 210 40% 98%;
+  --foreground: 222 84% 5%;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --primary: 221 83% 53%;
+  --ring: var(--primary);
+  --secondary: 210 40% 96%;
+  --secondary-foreground: 222 47% 11%;
+  --muted: var(--secondary);
+  --muted-foreground: 215 19% 43%;
+  --accent: 214 95% 93%;
+  --accent-foreground: 224 76% 42%;
+  --border: 214 32% 91%;
+  --input: var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.ops-shell :is(h1,h2,h3,header > div > a) { font-family: Manrope, Inter, sans-serif; }
+.ops-shell :is(input,select,button.border,a.border) { background-color: white; }
+.ops-shell :is(button.border,a.border):hover { background-color: hsl(var(--muted)); }
+.ops-shell :is(input,select) { accent-color: hsl(var(--primary)); }
+.ops-shell ::selection { background: hsl(var(--accent)); }
+.ops-shell :is(input,button,select,a):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+.ops-shell * { scrollbar-color: #cbd5e1 transparent; }
+@layer components {
+  .ops-page { @apply mx-auto min-w-0 space-y-6 p-4 md:py-8; }
+  .ops-title { @apply text-3xl font-bold tracking-tight; }
+  .ops-panel { @apply min-w-0 rounded-xl border bg-card shadow-sm; }
+  .ops-row { @apply flex flex-wrap items-center justify-between gap-3; }
+  .ops-grid { @apply w-full text-left text-sm; }
+  .ops-grid th { @apply whitespace-nowrap bg-muted/50 px-4 py-3 text-xs font-medium text-muted-foreground; }
+  .ops-grid td { @apply border-t px-4 py-3; }
+  .ops-grid tbody tr { @apply hover:bg-muted/40; }
+  .ops-grid small { @apply block text-xs text-muted-foreground; }
+}

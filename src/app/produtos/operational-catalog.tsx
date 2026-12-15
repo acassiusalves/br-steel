@@ -35,9 +35,13 @@ export function useOperations(from: string, to: string, refresh: number) {
 }
 export function createIndex(d?: Overview) {
   const keys = new Set(
-    [...(d?.products ?? []), ...(d?.catalog ?? []), ...(d?.ops ?? []), ...(d?.sales ?? []), ...(d?.sheets ?? [])].map(
-      (p) => p.sku,
-    ),
+    [
+      ...(d?.products ?? []),
+      ...(d?.catalog ?? []),
+      ...(d?.ops ?? []),
+      ...(d?.sales ?? []),
+      ...(d?.sheets ?? []),
+    ].map((p) => p.sku),
   );
   const catalog = new Map(d?.catalog.map((p) => [p.sku, p]));
   const products = new Map(d?.products.map((p) => [p.sku, p]));
@@ -52,7 +56,15 @@ export function createIndex(d?: Overview) {
       const balance = balances.get(sku);
       const lots = d?.lots.filter((l) => l.sku === sku) ?? [];
       const total = onHand(lots, sku);
-      const stock = p?.transit ? 0 : p?.owner === 'local' ? total : p ? balance?.virtual : b?.virtual;
+      const stock = b?.locations
+        ? b.virtual
+        : p?.transit
+          ? 0
+          : p?.owner === 'local'
+            ? total
+            : p
+              ? balance?.virtual
+              : b?.virtual;
       const ops = d?.ops.filter((o) => o.open && o.sku === sku);
       const sheet = d?.sheets.filter((s) => s.sku === sku);
       return [
@@ -68,17 +80,23 @@ export function createIndex(d?: Overview) {
           avg: average(lots, sku),
           sold: sales.get(sku),
           sheet,
-          label: p?.transit
-            ? 'Em trânsito'
-            : conflict
-              ? 'Conflito'
-              : p?.owner === 'local'
-                ? 'Local'
-                : b?.active
-                  ? 'Bling'
-                  : b
-                    ? 'Inativo'
-                    : 'Sem confirmação',
+          label: b?.status
+            ? b.unkeyed
+              ? 'Sem SKU'
+              : b.ambiguous
+                ? 'SKU repetido'
+                : b.status
+            : p?.transit
+              ? 'Em trânsito'
+              : conflict
+                ? 'Conflito'
+                : p?.owner === 'local'
+                  ? 'Local'
+                  : b?.active
+                    ? 'Bling'
+                    : b
+                      ? 'Inativo'
+                      : 'Sem confirmação',
           low: stock != null && b?.min != null && stock < b.min,
           production: ops?.reduce((n, o) => n + o.quantity, 0),
           ops,
@@ -99,21 +117,26 @@ export function CatalogDetails({ info, sku, index }: { info: Overview; sku: stri
           {r?.label ?? 'Sem confirmação'} {b && ' · ID ' + b.id} · {p?.group ?? b?.format}
         </p>
         <p>{p?.kind === 'virtual' ? 'Kit virtual' : p ? 'Produto acabado' : 'Sem classificação interna'}</p>
-        {info.admin && (
-          <Link className="underline" href={'/estoque?tab=acabados&area=Cadastro&sku=' + encodeURIComponent(sku)}>
+        {info.admin && !b?.ambiguous && !b?.unkeyed && (
+          <Link className="underline" href={'/estoque?area=Cadastro&sku=' + encodeURIComponent(sku)}>
             Configurar produto
           </Link>
         )}
       </div>
       <div>
-        <strong>Estoque agora</strong>
+        <strong>{b?.locations ? 'Saldo na captura' : 'Estoque agora'}</strong>
+        {b?.locations?.map((d) => (
+          <p className="text-xs my-1" key={d.id}>
+            {d.name} · Físico {d.physical ?? '—'} · Virtual {d.virtual ?? '—'}
+          </p>
+        ))}
         <p>
           Físico total {b?.physical ?? '—'} · Virtual total {b?.virtual ?? '—'}
         </p>
         <p>
           Mín. {b?.min ?? '—'} · Máx. {b?.max ?? '—'}
         </p>
-        {p && (
+        {p && p.owner !== 'local' && (
           <p>
             Dep. {p.deposit} · Físico {balance?.physical ?? '—'} · Virtual {balance?.virtual ?? '—'}
           </p>
@@ -125,7 +148,7 @@ export function CatalogDetails({ info, sku, index }: { info: Overview; sku: stri
         )}
         {balance && <p>Depósito em {date(balance.asOf)}</p>}
         {p && (
-          <Link className="underline" href={'/estoque?tab=acabados&area=Lotes&sku=' + encodeURIComponent(sku)}>
+          <Link className="underline" href={'/estoque/lotes?sku=' + encodeURIComponent(sku)}>
             {r?.total} em lotes ativos
           </Link>
         )}
@@ -155,6 +178,11 @@ export function exportRows(products: BrSteelProduct[], index: Index, admin: bool
   };
   const csv = [
     [
+      'ID Bling',
+      'Nome',
+      'Físico',
+      'Situação',
+      'Leitura',
       'SKU',
       'GTIN',
       'Tipo',
@@ -169,7 +197,12 @@ export function exportRows(products: BrSteelProduct[], index: Index, admin: bool
     ...products.map((p) => {
       const r = index.get(p.sku);
       return [
-        p.sku,
+        r?.b?.id,
+        r?.b?.name ?? r?.p?.name,
+        r?.b?.physical,
+        r?.b?.status,
+        r?.b?.asOf,
+        r?.b?.unkeyed ? '' : r?.b?.ambiguous ? p.sku.split(' · ID ')[0] : p.sku,
         p.gtin,
         p.productType,
         p.material,
@@ -193,9 +226,12 @@ export function exportRows(products: BrSteelProduct[], index: Index, admin: bool
 
 export function combinedCatalog(rows: BrSteelProduct[], d?: Overview) {
   if (!d) return rows;
-  const merged = [...rows],
-    seen = new Set(rows.map((r) => r.sku));
-  for (const p of [...d.products, ...d.catalog]) {
+  const snapshot = !!d.preview;
+  const merged = snapshot ? [] : [...rows],
+    seen = new Set(merged.map((r) => r.sku));
+  for (const p of snapshot
+    ? [...d.catalog, ...d.products.filter((p) => p.deposit === d.preview?.deposit)]
+    : [...d.products, ...d.catalog]) {
     if (seen.has(p.sku)) continue;
     seen.add(p.sku);
     merged.push({
