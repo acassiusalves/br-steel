@@ -84,7 +84,7 @@ export function McpConnectionCard() {
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error_description || 'Não foi possível revogar agora.');
-      toast({ title: 'Conexão revogada', description: 'O Claude perde o acesso imediatamente.' });
+      toast({ title: 'Conexão revogada', description: 'O aplicativo perdeu o acesso ao BR Steel.' });
     } catch (error) {
       toast({ variant: 'destructive', title: 'Revogação não concluída', description: error instanceof Error ? error.message : 'Tente novamente.' });
     } finally {
@@ -96,10 +96,11 @@ export function McpConnectionCard() {
   return (
     <Card className="mt-8">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2"><Plug className="h-5 w-5" /> Claude conectado</CardTitle>
+        <CardTitle className="flex items-center gap-2"><Plug className="h-5 w-5" /> Conexões MCP</CardTitle>
         <CardDescription>
-          Cadastre o endereço abaixo no seu Claude pessoal para consultar vendas, estoque, insumos e produção.
-          O Claude vê somente o que você já pode ver no sistema, e não altera nada.
+          Use este endereço no Claude ou em outro aplicativo compatível. Administradores podem autorizar
+          a gestão de promoções do Mercado Livre em todas as contas conectadas. Para mudar as permissões,
+          revogue apenas a conexão desejada e conecte o aplicativo novamente.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -124,7 +125,7 @@ export function McpConnectionCard() {
           <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Carregando…</p>
         )}
         {!failed && connections?.length === 0 && (
-          <p className="text-sm text-muted-foreground">Nenhuma conexão autorizada. Use o endereço acima no seu Claude para criar uma.</p>
+          <p className="text-sm text-muted-foreground">Nenhuma conexão autorizada. Use o endereço acima no seu aplicativo para criar uma.</p>
         )}
 
         {connections?.map(connection => {
@@ -167,8 +168,8 @@ export function McpConnectionCard() {
                     <AlertDialogHeader>
                       <AlertDialogTitle>Revogar o acesso de {connection.clientName}?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        O Claude perde o acesso imediatamente. Para reconectar depois, cadastre o endereço do
-                        conector novamente e autorize outra vez — nada do que já foi consultado é apagado.
+                        O aplicativo perde o acesso imediatamente. A revogação preserva as promoções já enviadas.
+                        Para reconectar, inicie uma nova autorização no aplicativo.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>

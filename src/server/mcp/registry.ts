@@ -26,7 +26,6 @@ export function createMcpServer(context: AccessContext) {
       requireOperation(context, 'promocoes:read', tool.page);
       if (tool.operation === 'compare') requireSupplyAccess(context);
       if (tool.operation === 'confirm' || tool.operation === 'status') {
-        if (process.env.ML_PROMOTIONS_WRITES_ENABLED !== 'true') return false;
         requireOperation(context, 'promocoes:write', tool.page);
       }
       return true;

@@ -4,6 +4,7 @@ import { getSessionFromRequest, loadAppAccessSettings } from '@/lib/server-auth'
 import { authorizationIdPattern } from '@/lib/oauth-return-path';
 import { mcpCapabilities } from '@/lib/mcp-capabilities';
 import { requireCapability } from '@/server/access/policy';
+import { mcpWriteEnabled } from '@/server/mcp/write-access';
 import type { Capability } from '@/server/access/types';
 import { getOAuthConfig } from './config';
 import { getOAuthProvider } from './supabase';
@@ -33,8 +34,7 @@ export async function eligibleCapabilities(local: Awaited<ReturnType<typeof requ
     active: local.user.active !== false, mustChangePassword: local.user.mustChangePassword,
     capabilities: mcpCapabilities.map(item => item.key) };
   return mcpCapabilities.filter(capability => {
-    if (capability.write && process.env.MCP_WRITES_ENABLED !== 'true') return false;
-    if (capability.key === 'promocoes:write' && process.env.ML_PROMOTIONS_WRITES_ENABLED !== 'true') return false;
+    if (capability.write && !mcpWriteEnabled(capability.key)) return false;
     return capability.pages.some(page => { try { requireCapability(context, capability.key, page); return true; } catch { return false; } });
   });
 }

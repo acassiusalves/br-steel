@@ -32,9 +32,14 @@ export function validateMcpProduction(env: Environment, config: { crons?: unknow
   SUPABASE_URL: `https://${PRODUCTION.supabase}.supabase.co`,
   NEXT_PUBLIC_FIREBASE_PROJECT_ID: PRODUCTION.firebase,
   NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: `${PRODUCTION.firebase}.firebaseapp.com`,
-  NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '679366570902', MCP_WRITES_ENABLED: 'false',
+  NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: '679366570902',
  })) require(env[key] === expected, `Exact production value required for ${key}.`);
- for (const flag of ['MCP_ENABLED', 'MCP_OAUTH_ENABLED']) require(['true', 'false'].includes(env[flag] ?? ''), `${flag} must be true or false.`);
+ for (const flag of ['MCP_ENABLED', 'MCP_OAUTH_ENABLED', 'MCP_WRITES_ENABLED']) require(['true', 'false'].includes(env[flag] ?? ''), `${flag} must be true or false.`);
+ const writes = env.MCP_WRITES_ENABLED === 'true';
+ const promotions = env.ML_PROMOTIONS_WRITES_ENABLED ?? 'false';
+ require(['true', 'false'].includes(promotions), 'ML_PROMOTIONS_WRITES_ENABLED must be true or false.');
+ require(writes === (promotions === 'true'), 'Enable or disable both MCP and promotion writes together.');
+ require(!writes || env.MCP_ENABLED === 'true', 'Promotion writes require an enabled MCP.');
  require(env.MCP_ENABLED !== 'true' || env.MCP_OAUTH_ENABLED === 'true', 'Enabled MCP requires enabled OAuth.');
  require(['allowlist', 'authenticated'].includes(env.MCP_USER_ACCESS_MODE ?? 'allowlist'), 'MCP_USER_ACCESS_MODE must be allowlist or authenticated.');
  if (env.MCP_ENABLED === 'true' && (env.MCP_USER_ACCESS_MODE ?? 'allowlist') === 'allowlist') require(env.MCP_ALLOWED_USER_IDS?.split(',').some(id => id.trim()), 'Enabled allowlist mode requires user IDs.');
@@ -71,5 +76,6 @@ export function validateMcpProduction(env: Environment, config: { crons?: unknow
   return cron.path === expected.path && cron.schedule === expected.schedule;
  })), 'Preserve every existing production cron path and schedule.');
  return { errors, summary: errors.length ? null : { vercelProject: PRODUCTION.vercel, firebaseProject: PRODUCTION.firebase,
-  supabaseProject: PRODUCTION.supabase, resource: PRODUCTION.resource, phase: env.MCP_ENABLED === 'true' ? 'read-only' : 'preparation', writes: false } };
+  supabaseProject: PRODUCTION.supabase, resource: PRODUCTION.resource,
+  phase: writes ? 'promotion-management' : env.MCP_ENABLED === 'true' ? 'read-only' : 'preparation', writes } };
 }

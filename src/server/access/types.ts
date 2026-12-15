@@ -5,4 +5,5 @@ export type Actor = { userId: string; role: string; source: 'web' | 'mcp'; clien
 export type AccessSettings = { permissions: Record<string, string[]>; inactivePages: string[] };
 export type AccessContext = AccessSettings & {
   actor: Actor; active: boolean; mustChangePassword?: boolean; capabilities: Capability[];
+  refreshForWrite?: () => Promise<AccessContext>;
 };

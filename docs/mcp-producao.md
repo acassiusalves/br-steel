@@ -1,21 +1,32 @@
-# MCP de leitura em produção
+# MCP em produção
 
-Publicado e habilitado em 12/09/2026 UTC, conforme autorização do usuário. O conector usa os usuários, as permissões e o banco operacional do BR Steel. A conexão pelo Claude pessoal em produção ainda aguarda validação do usuário. Escrita MCP permanece desabilitada.
+O conector usa os usuários, as permissões e o banco operacional do BR Steel. A primeira publicação em 12/09/2026 UTC habilitou apenas a leitura. Os identificadores e verificações dessa publicação constam no registro histórico abaixo.
 
 ## Promoções do Mercado Livre
 
 O registro original abaixo descreve a primeira publicação. A [Central de promoções](plano-promocoes-mercado-livre.md) acrescenta cinco consultas e simulações ao catálogo do MCP, com até 18 ferramentas de leitura conforme o acesso efetivo. As conexões existentes precisam de novo consentimento para analisar promoções. A comparação de estoque exige também vendas e estoque. A projeção exige acesso à produção e às ordens. A comparação consulta o Mercado Livre, o saldo virtual no Bling e a base operacional do PCP.
 
-O consentimento de leitura mantém a gestão comercial desativada. A confirmação e a conferência de alterações dependem das permissões e configurações de escrita descritas no plano.
+### Ativação comercial
 
-## Destinos e versão
+Em produção, habilite `MCP_WRITES_ENABLED=true` e `ML_PROMOTIONS_WRITES_ENABLED=true` juntos, com MCP e OAuth ativos, e publique a configuração. O primeiro controle permite escritas implementadas pelo conector. O segundo habilita a gestão de promoções também na página. A homologação continua em leitura. O [validador de produção](../scripts/lib/mcp-production-config.ts) identifica a fase `promotion-management` e recusa uma ativação parcial.
+
+1. No [perfil](https://br-steel.vercel.app/perfil), abra **Conexões MCP**. Para atualizar uma conexão existente, revogue somente o aplicativo desejado. No cliente, conecte novamente a `https://br-steel.vercel.app/api/mcp`.
+2. Como administrador, selecione **Analisar promoções do Mercado Livre** e **Gerenciar promoções do Mercado Livre**. A gestão começa desmarcada e permite operar em todas as contas conectadas. As conexões anteriores mantêm o acesso original. O conector oferece somente permissões de escrita com ferramentas implementadas.
+3. Confira `consultar_meu_acesso` e `listar_contas_promocoes_ml`. O acesso efetivo exige `promocoes:read`, `promocoes:write` e `canWrite=true`. A conferência de uma referência e a confirmação são restritas a esse acesso.
+4. Use apenas clientes que solicitem aprovação humana para cada operação. A prévia entrega ao cliente a frase e o token juntos. O servidor revalida o acesso e a oferta antes de cada envio. A entrada e a retirada são operações independentes, cada uma com sua prévia de quatro minutos. Se houver dúvida, confira a referência antes de qualquer outra tentativa.
+
+Para suspender a gestão na página e no conector, desligue os dois controles e publique novamente. Isso preserva as alterações anteriores e a consulta. A suspensão mantém as permissões já concedidas. Para remover o acesso de um cliente específico, revogue essa conexão no perfil.
+
+## Histórico da primeira publicação
+
+### Destinos e versão na primeira publicação
 
 | Recurso | Destino |
 | --- | --- |
 | Aplicação | https://br-steel.vercel.app |
 | Endpoint para cadastrar no Claude | https://br-steel.vercel.app/api/mcp |
 | Projeto Vercel | `prj_nKDQAAfkgJ7DePQsIZy5gMELWuWj`, Node 22.x |
-| Publicação ativa | `dpl_25QP3Q2cjkbABU45pB3tKJbMUhA5`, código `7f8c9a5` |
+| Publicação inicial | `dpl_25QP3Q2cjkbABU45pB3tKJbMUhA5`, código `7f8c9a5` |
 | Banco operacional | Firestore `(default)`, projeto `marketflow-9h4tg`, região `nam5` |
 | Autenticação OAuth | Supabase `mmewkphsrnttkzvpyddv` (organização BR Steel), desde 11/11/2026; antes, `mlumbvxpaqfzpdjnvzxc`. Ver a [migração do Supabase](migracao-supabase-2026-11.md) |
 
@@ -35,7 +46,7 @@ O hook privado do Supabase foi atualizado e suas asserções remotas passaram. P
 
 Os três crons e os segredos das integrações existentes foram preservados. Os novos segredos exclusivos de sessão/cron foram configurados na primeira publicação; o usuário já entrou novamente sem alteração de sua senha. O segredo temporário que a CLI Vercel criou para testar a publicação protegida foi revogado após as verificações.
 
-## Acesso e ferramentas
+## Acesso e ferramentas na primeira publicação
 
 `MCP_ENABLED=true`, `MCP_OAUTH_ENABLED=true`, `MCP_WRITES_ENABLED=false` e `MCP_USER_ACCESS_MODE=authenticated`.
 

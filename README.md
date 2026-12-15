@@ -1,6 +1,6 @@
 # BR Steel
 
-Sistema web para acompanhar vendas, estoque, produção, insumos, produtos e conciliação financeira, com integrações Bling e Mercado Livre. O aplicativo usa Next.js, React e TypeScript. O núcleo operacional tem persistência em Firestore e PostgreSQL por meio de repositórios selecionados em execução. O MCP de leitura usa OAuth.
+Sistema web para acompanhar vendas, estoque, produção, insumos, produtos e conciliação financeira, com integrações Bling e Mercado Livre. O aplicativo usa Next.js, React e TypeScript. O núcleo operacional tem persistência em Firestore e PostgreSQL por meio de repositórios selecionados em execução. O [MCP](docs/mcp-producao.md) usa OAuth para consultas e gestão autorizada de promoções.
 
 ## Começar a desenvolver
 

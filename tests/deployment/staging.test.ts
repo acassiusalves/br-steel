@@ -65,7 +65,7 @@ describe('isolated MCP staging configuration', () => {
   for (const patch of [
    { BLING_CLIENT_SECRET: 'do-not-print-this-secret' }, { ML_CLIENT_SECRET: 'private' }, { MERCADOLIVRE_ACCESS_TOKEN: 'private' },
    { FIRESTORE_EMULATOR_HOST: '127.0.0.1:8188' }, { NEXT_PUBLIC_FIRESTORE_EMULATOR_HOST: '127.0.0.1:8188' },
-   { MCP_ALLOWED_ORIGINS: '*' }, { NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY: 'do-not-print-this-secret' }, { MCP_WRITES_ENABLED: 'true' }, { MCP_ALLOWED_USER_IDS: '' }, { BRSTEEL_DEPLOYMENT_ENV: '' },
+   { MCP_ALLOWED_ORIGINS: '*' }, { NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY: 'do-not-print-this-secret' }, { MCP_WRITES_ENABLED: 'true' }, { ML_PROMOTIONS_WRITES_ENABLED: 'true' }, { MCP_ALLOWED_USER_IDS: '' }, { BRSTEEL_DEPLOYMENT_ENV: '' },
    { APP_ORIGIN: 'http://localhost:9003', MCP_PUBLIC_URL: 'http://localhost:9003/api/mcp' },
    { SUPABASE_URL: 'http://127.0.0.1:55321' }, { SUPABASE_URL: 'https://ewooyjtdryvhoxalvjja.supabase.co' },
    // Retired provider (Lunneta Ads org); the OAuth provider now lives in the BR Steel org.
