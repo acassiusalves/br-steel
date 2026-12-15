@@ -16,18 +16,22 @@ import {
 import { PromotionResultAlert, type PromotionStatusResult } from './PromotionStatus';
 import { dateTime, errorText, money, operationNames, parseAmount, percent, requestPromotion, statusLabel } from './promotion-display';
 
-export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, onClose }: {
+export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, initialCost, returnFocusTo, fallbackFocusId, onClose }: {
   account: PromotionAccount;
   campaign: Campaign;
   item: Opportunity;
   canCheckStatus: boolean;
+  initialCost?: number;
+  returnFocusTo?: HTMLButtonElement | null;
+  fallbackFocusId?: string;
   onClose: (refresh: boolean) => void;
 }) {
   const [operation, setOperation] = useState<PromotionOperation | null>(item.actions[0] ?? null);
   const initialPrice = pricing(item).price;
   const [price, setPrice] = useState(initialPrice === null ? '' : initialPrice.toFixed(2).replace('.', ','));
   const [stock, setStock] = useState('');
-  const [cost, setCost] = useState('');
+  const [cost, setCost] = useState(() => initialCost !== undefined && Number.isFinite(initialCost) && initialCost > 0
+    ? initialCost.toFixed(2).replace('.', ',') : '');
   const [preview, setPreview] = useState<PromotionPreview | null>(null);
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +42,9 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
   const previewRequest = useRef<AbortController | null>(null);
   const statusRequest = useRef<AbortController | null>(null);
   const submitting = useRef(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const previewRef = useRef<HTMLHeadingElement>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => {
     previewRequest.current?.abort();
@@ -49,6 +56,11 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
     const timeout = window.setTimeout(() => setExpired(true), Math.max(0, new Date(preview.expiresAt).getTime() - Date.now()));
     return () => window.clearTimeout(timeout);
   }, [preview]);
+
+  useEffect(() => {
+    if (result || uncertain) resultRef.current?.focus();
+    else if (preview) previewRef.current?.focus();
+  }, [preview, result, uncertain]);
 
   const editPrice = operation !== null && operation !== 'remove' && requiresPrice(campaign.type);
   const editStock = operation === 'join' && requiresStock(campaign.type);
@@ -159,13 +171,23 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
-      <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto p-4 sm:p-6">
+      <DialogContent
+        className="max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto rounded-lg p-4 [--primary:218_72%_50%] [--primary-foreground:0_0%_100%] [--ring:218_72%_50%] sm:p-6 dark:[--primary:216_94%_71%] dark:[--primary-foreground:222_47%_11%] dark:[--ring:216_94%_71%]"
+        onOpenAutoFocus={(event) => { event.preventDefault(); titleRef.current?.focus(); }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const fallback = (fallbackFocusId ? document.getElementById(fallbackFocusId) : null)
+            ?? document.getElementById('promotion-search') ?? document.getElementById('promotion-account');
+          const target = returnFocusTo?.isConnected && !returnFocusTo.disabled ? returnFocusTo : fallback;
+          target?.focus();
+        }}
+      >
         <DialogHeader className="pr-6 text-left">
-          <DialogTitle>Condições da promoção</DialogTitle>
-          <DialogDescription>{account.name} ({account.accountId}) · {displayedCampaign.name} ({displayedCampaign.promotionId}) · {promotionTypeLabel(displayedCampaign.type)}</DialogDescription>
+          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">Condições da promoção</DialogTitle>
+          <DialogDescription className="[overflow-wrap:anywhere]">{account.name} ({account.accountId}) · {displayedCampaign.name} ({displayedCampaign.promotionId}) · {promotionTypeLabel(displayedCampaign.type)}</DialogDescription>
         </DialogHeader>
 
-        {result && <PromotionResultAlert result={result} />}
+        {result && <div ref={resultRef} tabIndex={-1} className="outline-none"><PromotionResultAlert result={result} /></div>}
 
         <div className="rounded-lg border bg-muted/30 p-3">
           {completed && <p className="mb-3 text-sm font-medium text-muted-foreground">Resumo da prévia antes do envio</p>}
@@ -181,17 +203,18 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
           </div>
           <dl className="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-2">
             <Detail name="Preço de referência" value={money(displayed.originalPrice)} />
-            <Detail name="Preço promocional informado" value={money(pricing(displayed).price)} />
+            <Detail name={displayed.status === 'candidate' ? 'Preço proposto' : 'Preço da oferta'} value={money(pricing(displayed).price)} />
             {(displayed.minPrice !== null || displayed.maxPrice !== null) && <Detail name="Faixa de preço" value={`${money(displayed.minPrice)} a ${money(displayed.maxPrice)}`} />}
             {(displayed.minStock !== null || displayed.maxStock !== null) && <Detail name="Faixa de estoque da oferta" value={`${displayed.minStock ?? '—'} a ${displayed.maxStock ?? '—'} un.`} />}
             {displayed.stock !== null && <Detail name="Estoque disponível do anúncio" value={`${displayed.stock} un.`} />}
             {displayed.reservedStock != null && <Detail name="Reservado na campanha" value={`${displayed.reservedStock} un.`} />}
-            <Detail name="Aporte informado pelo ML" value={percent(displayed.meliPercentage)} />
-            <Detail name="Parcela informada do vendedor" value={percent(displayed.sellerPercentage)} />
+            {displayed.remainingStock != null && <Detail name="Saldo na campanha" value={`${displayed.remainingStock} un.`} />}
+            <Detail name={displayed.meliFromCampaign ? 'Aporte do ML na campanha' : 'Aporte do ML na oferta'} value={percent(displayed.meliPercentage)} />
+            <Detail name={displayed.sellerFromCampaign ? 'Parcela do vendedor na campanha' : 'Parcela do vendedor na oferta'} value={percent(displayed.sellerPercentage)} />
             <Detail name="Início" value={dateTime(displayed.start ?? displayedCampaign.start)} />
             <Detail name="Término" value={dateTime(displayed.end ?? displayedCampaign.end)} />
             {displayedCampaign.deadline && <Detail name="Prazo de adesão" value={dateTime(displayedCampaign.deadline)} />}
-            {displayed.boosted && <Detail name="Preço com reforço informado" value={money(displayed.boostedPrice ?? null)} />}
+            {displayed.boosted && <Detail name="Preço ao comprador com desconto extra do ML" value={money(displayed.boostedPrice ?? null)} />}
           </dl>
         </div>
 
@@ -230,7 +253,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
         )}
 
         {operation !== 'remove' && !completed && (
-          <section className="rounded-lg border bg-primary/5 p-3" aria-labelledby="promotion-simulation-title">
+          <section className="rounded-lg border border-blue-200 bg-[#eef4ff] p-3 dark:border-blue-900 dark:bg-[#172840]" aria-labelledby="promotion-simulation-title">
             <h3 id="promotion-simulation-title" className="flex items-center gap-2 text-sm font-semibold"><Calculator aria-hidden="true" className="h-4 w-4 text-primary" /> Simulação por unidade</h3>
             <div className="mt-2 grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
@@ -242,7 +265,9 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
                 <Detail name="Margem estimada" value={percent(economics.margin)} />
               </dl>
             </div>
-            <p className="mt-2 text-xs text-muted-foreground">Inclua produto, tarifa, frete, tributos e demais despesas. A estimativa subtrai o custo informado do preço e desconsidera o aporte.</p>
+            <p className="mt-2 text-xs text-muted-foreground">Inclua produto, tarifa, frete, tributos e demais despesas. A estimativa considera o preço da oferta sem repasses ou descontos extras do Mercado Livre ao comprador.</p>
+            {economics.contribution != null && economics.contribution <= 0 &&
+              <p role="status" className="mt-2 text-sm font-semibold text-red-700 dark:text-red-300">O preço não supera o custo informado. Revise os valores antes de participar.</p>}
             {!cost.trim() && <p className="mt-1 text-xs text-muted-foreground">Informe o custo total para estimar a margem e a contribuição.</p>}
             {!validCost && <p className="mt-1 text-xs text-destructive">Digite um valor positivo com até duas casas decimais.</p>}
           </section>
@@ -250,7 +275,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
 
         {preview && !completed && (
           <div className="space-y-3 rounded-lg border border-primary/25 p-3">
-            <div className="flex items-center gap-2 text-sm font-semibold"><ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary" />Prévia validada</div>
+            <h3 ref={previewRef} tabIndex={-1} className="flex items-center gap-2 text-sm font-semibold outline-none"><ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary" />Prévia validada</h3>
             <dl className="grid grid-cols-2 gap-3 text-sm">
               <Detail name="Operação" value={operationNames[preview.input.operation]} />
               <Detail name="Válida até (Brasília)" value={dateTime(preview.expiresAt)} />
@@ -271,7 +296,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
         )}
 
         {error && (
-          <Alert variant="destructive"><AlertCircle aria-hidden="true" className="h-4 w-4" />
+          <Alert ref={uncertain ? resultRef : undefined} tabIndex={uncertain ? -1 : undefined} variant="destructive"><AlertCircle aria-hidden="true" className="h-4 w-4" />
             <AlertTitle>{uncertain || result ? 'Não foi possível verificar a confirmação' : 'Prévia indisponível'}</AlertTitle>
             <AlertDescription>
               {error}{uncertain && (canCheckStatus ? ' Consulte o resultado antes de fazer outra tentativa.' : ' Confira a campanha antes de fazer outra tentativa.')}

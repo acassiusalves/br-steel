@@ -59,11 +59,16 @@ export function exposeOffer(campaign: Campaign, offer: CampaignOffer, siblings =
   }
   return {
     itemId: item.itemId, offerId: item.offerId, title: item.title, sku: item.sku,
+    thumbnail: item.thumbnail, listingType: item.listingType, freeShipping: item.freeShipping,
     status: item.status, listingStatus: currentListingStatus, originalPrice: item.originalPrice, price: item.price,
     suggestedPrice: requiresPrice(campaign.type) ? item.suggestedPrice : null,
-    minPrice: item.minPrice, maxPrice: item.maxPrice, meliPercentage: item.meliPercentage,
-    sellerPercentage: item.sellerPercentage, stock: item.stock, minStock: item.minStock, maxStock: item.maxStock,
-    reservedStock: item.reservedStock,
+    minPrice: item.minPrice, maxPrice: item.maxPrice,
+    meliPercentage: item.meliPercentage ?? campaign.meliPercentage ?? null,
+    sellerPercentage: item.sellerPercentage ?? campaign.sellerPercentage ?? null,
+    meliFromCampaign: item.meliPercentage === null && campaign.meliPercentage != null,
+    sellerFromCampaign: item.sellerPercentage === null && campaign.sellerPercentage != null,
+    stock: item.stock, minStock: item.minStock, maxStock: item.maxStock,
+    reservedStock: item.reservedStock, remainingStock: item.remainingStock,
     start: item.start, end: item.end, actions, blockedReason, boosted: item.boosted, boostedPrice: item.boostedPrice,
   };
 }
@@ -108,5 +113,6 @@ export function offerFingerprint(campaign: Campaign, offer: CampaignOffer) {
     offer.originalPrice, offer.suggestedPrice, offer.minPrice, offer.maxPrice, offer.minStock, offer.maxStock,
     offer.meliPercentage, offer.sellerPercentage, offer.start, offer.end, offer.flexible, offer.reservedStock,
     offer.boosted, offer.boostedPrice, offer.referenceId, offer.sku, offer.title, offer.stock, offer.listingStatus,
+    campaign.meliPercentage, campaign.sellerPercentage,
   ]);
 }

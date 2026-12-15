@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { Campaign, Opportunity, PreviewInput } from '@/lib/ml-promotions';
+import { LISTING_TYPE_MAP } from '@/lib/ml-utils';
 import { OperationError } from '@/server/operations/common';
 import {
   asNumber, asRecord, asString, PromotionProviderError, type PromotionSeller,
@@ -20,6 +21,9 @@ export type Listing = {
   stock: number | null;
   status: string | null;
   currency: string | null;
+  thumbnail: string | null;
+  listingType: string | null;
+  freeShipping: boolean | null;
 };
 export type CampaignOffer = Omit<Opportunity, 'actions' | 'blockedReason'> & {
   flexible: boolean;
@@ -50,6 +54,7 @@ function status(value: unknown) {
 
 function normalizeCampaign(value: unknown): Campaign | null {
   const row = asRecord(value);
+  const benefits = asRecord(row.benefits);
   const promotionId = providerId(row.id);
   const type = asString(row.type);
   if (!promotionId || !type || !/^[A-Z0-9_]{1,60}$/.test(type)) return null;
@@ -61,6 +66,8 @@ function normalizeCampaign(value: unknown): Campaign | null {
     start: asString(row.start_date),
     end: asString(row.finish_date) || asString(row.end_date),
     deadline: asString(row.deadline_date),
+    meliPercentage: asNumber(benefits.meli_percent),
+    sellerPercentage: asNumber(benefits.seller_percent),
   };
 }
 
@@ -126,6 +133,9 @@ function normalizeOffer(value: unknown, listing?: Listing): CampaignOffer | null
     offerId: providerId(row.offer_id),
     title: listing?.title || itemId,
     sku: listing?.sku ?? null,
+    thumbnail: listing?.thumbnail ?? null,
+    listingType: listing?.listingType ?? null,
+    freeShipping: listing?.freeShipping ?? null,
     status: status(row.status),
     originalPrice: positive(row.original_price),
     price: positive(row.price),
@@ -143,6 +153,7 @@ function normalizeOffer(value: unknown, listing?: Listing): CampaignOffer | null
     boostedPrice: positive(row.total_price_for_boosted_offer),
     flexible: row.suggestion_seller_amount != null || row.flex_min_seller_amount != null || row.ratio_meli != null,
     reservedStock: units(stock.amount) ?? units(row.stock),
+    remainingStock: units(stock.remaining_stock),
     loyaltyPrice: positive(row.top_price) || positive(row.top_deal_price),
     listingStatus: listing?.status ?? null,
     referenceId: asString(row.ref_id),
@@ -175,6 +186,18 @@ function directSku(row: Record<string, unknown>) {
   return null;
 }
 
+function normalizeThumbnail(value: unknown) {
+  const raw = asString(value);
+  if (!raw || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port ||
+    (url.hostname !== 'mlstatic.com' && !url.hostname.endsWith('.mlstatic.com'))) return null;
+  url.protocol = 'https:';
+  url.search = '';
+  url.hash = '';
+  return url.href;
+}
+
 function normalizeListing(value: unknown, seller: PromotionSeller): Listing | null {
   const row = asRecord(value);
   const id = asString(row.id);
@@ -182,6 +205,8 @@ function normalizeListing(value: unknown, seller: PromotionSeller): Listing | nu
   const variationSkus = new Set(
     (Array.isArray(row.variations) ? row.variations : []).map(variation => directSku(asRecord(variation))).filter(Boolean),
   );
+  const listingTypeId = asString(row.listing_type_id);
+  const freeShipping = asRecord(row.shipping).free_shipping;
   return {
     itemId: id,
     title: asString(row.title) || asString(row.family_name) || id,
@@ -189,10 +214,16 @@ function normalizeListing(value: unknown, seller: PromotionSeller): Listing | nu
     stock: units(row.available_quantity),
     status: asString(row.status),
     currency: asString(row.currency_id),
+    thumbnail: normalizeThumbnail(row.secure_thumbnail) ?? normalizeThumbnail(row.thumbnail),
+    listingType: listingTypeId && Object.hasOwn(LISTING_TYPE_MAP, listingTypeId) ? LISTING_TYPE_MAP[listingTypeId] : null,
+    freeShipping: typeof freeShipping === 'boolean' ? freeShipping : null,
   };
 }
 
-const listingAttributes = 'id,seller_id,title,family_name,seller_custom_field,attributes,variations,available_quantity,status,currency_id';
+const listingAttributes = [
+  'id', 'seller_id', 'title', 'family_name', 'seller_custom_field', 'attributes', 'variations',
+  'available_quantity', 'status', 'currency_id', 'secure_thumbnail', 'thumbnail', 'listing_type_id', 'shipping',
+].join(',');
 const cachedListings = new Map<string, { listing: Listing; expires: number }>();
 const bulkDenied = new Map<string, number>();
 

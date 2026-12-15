@@ -32,16 +32,20 @@ export type PromotionAccount = { accountId: string; name: string; connected: boo
 export type Campaign = {
   promotionId: string; type: string; name: string; status: string;
   start: string | null; end: string | null; deadline: string | null;
+  meliPercentage?: number | null; sellerPercentage?: number | null;
 };
 export type Opportunity = {
   itemId: string; offerId: string | null; title: string; sku: string | null; status: string;
   originalPrice: number | null; price: number | null; suggestedPrice: number | null;
   minPrice: number | null; maxPrice: number | null;
   meliPercentage: number | null; sellerPercentage: number | null;
+  meliFromCampaign?: boolean; sellerFromCampaign?: boolean;
   stock: number | null; minStock: number | null; maxStock: number | null;
   start: string | null; end: string | null;
   actions: PromotionOperation[]; blockedReason: string | null;
   listingStatus?: string | null; reservedStock?: number | null;
+  thumbnail?: string | null; listingType?: string | null; freeShipping?: boolean | null;
+  remainingStock?: number | null;
   boosted?: boolean; boostedPrice?: number | null;
 };
 export type PromotionPreview = {
