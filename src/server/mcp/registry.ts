@@ -7,6 +7,7 @@ import { readToolsForContext } from './postgres-pilot';
 import { MAX_OUTPUT_BYTES } from './config';
 import { getPostgresPilotConfig } from './postgres-pilot-config';
 import { promotionTools } from './promotion-tools';
+import { requireSupplyAccess } from '@/server/operations/ml-promotions';
 import { toolError } from './errors';
 export function allowedReadTools(context: AccessContext): ReadToolDefinition[] {
   return readToolsForContext(context).filter(tool => {
@@ -23,6 +24,7 @@ export function createMcpServer(context: AccessContext) {
     if (context.actor.source !== 'mcp' || !context.actor.clientId || getPostgresPilotConfig(context)) return false;
     try {
       requireOperation(context, 'promocoes:read', tool.page);
+      if (tool.operation === 'compare') requireSupplyAccess(context);
       if (tool.operation === 'confirm' || tool.operation === 'status') {
         if (process.env.ML_PROMOTIONS_WRITES_ENABLED !== 'true') return false;
         requireOperation(context, 'promocoes:write', tool.page);

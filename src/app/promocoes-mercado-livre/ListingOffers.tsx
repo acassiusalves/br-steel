@@ -112,7 +112,7 @@ function ListingPublication({ item }: { item: Opportunity }) {
   );
 }
 
-function safeThumbnail(value: string | null | undefined) {
+export function safeThumbnail(value: string | null | undefined) {
   if (!value) return null;
   try {
     const url = new URL(value);
@@ -124,7 +124,7 @@ function safeThumbnail(value: string | null | undefined) {
   return null;
 }
 
-function PublicationThumb({ url, alt }: { url: string | null; alt: string }) {
+export function PublicationThumb({ url, alt }: { url: string | null; alt: string }) {
   const [failed, setFailed] = useState(false);
   return (
     <span className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-md border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">

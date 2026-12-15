@@ -24,6 +24,17 @@ A leitura das contas conectadas confirmou campanhas tradicionais, relâmpago, SM
 4. Use **Informar custo** para comparar as margens das ofertas visíveis. A página aplica o mesmo custo total a todas as propostas daquele anúncio até trocar de conta, recarregar ou sair. O custo pode ser ajustado na prévia individual sem alterar a comparação. Quando houver desconto adicional do ML, a tabela separa o preço ao comprador da base usada na estimativa.
 5. A aplicação apresenta os dados enviados pelo provedor, como miniatura, modalidade, frete grátis, estoque e percentuais. A parcela informada na oferta tem precedência sobre a da campanha, inclusive se for zero. Os indicadores de oportunidades descrevem as ofertas carregadas. Apuração de visitas, conversão e valor líquido recebido depende de outras fontes.
 
+### Oportunidades por SKU, estoque e produção
+
+Em **Oportunidades**, selecione uma loja ou **Todas as contas**. A página intercala as campanhas das lojas e informa quando a leitura ainda está incompleta. O comparativo considera anúncios ativos. Se uma campanha falhar, a outra é consultada separadamente. Selecione a conta para simular uma oferta. Essa aba só gera prévias de simulação, inclusive para administradores.
+
+O [cálculo compartilhado](../src/lib/promotion-supply.ts) agrupa anúncios pelo SKU exato. O saldo é único entre campanhas e contas. Não some limites de ofertas para estimar o estoque que pode ser comprometido. Full tem saldo próprio. Variações divergentes, logística desconhecida, cadastros duplicados ou saldo incerto ficam fora das recomendações.
+
+- **Saldo atual** vem do saldo virtual do depósito Estoque. A [consulta de abastecimento](../src/server/persistence/promotion-supply.ts) verifica o código no Bling e usa o mínimo de produtos simples ativos sem estrutura. Fichas com mais de 24 horas ou ausentes exigem nova consulta. A conferência de códigos pode ser reutilizada por dez minutos e o saldo por um minuto. Ao atingir o limite por consulta, os códigos restantes aguardam conferência.
+- **Cobertura** usa a demanda fiscal do PCP nos últimos 84 dias completos em São Paulo. Divide-se o saldo pela venda média diária. O histórico precisa cobrir a janela inteira, com listagem de hoje há no máximo uma hora. Notas com itens incompletos suspendem o cálculo até a próxima sincronização. Uma nova conferência pendente de itens já copiados gera um aviso. Itens acima do limite fiscal do PCP impedem a recomendação daquele SKU.
+- **Reserva** usa o maior valor entre o mínimo do Bling e a demanda de 30 dias, arredondado para cima. Para **Promover agora**, a cobertura precisa superar 45 dias e o excedente precisa atender aos limites de uma oferta elegível. Os dois prazos são ajustáveis. Sem vendas, saldo acima do mínimo entra em **Estoque parado**. O risco de ruptura considera o saldo da visualização, mesmo com reposição a caminho.
+- **Simular entrada da produção** acrescenta somente ordens semanais principais da fila em produção, descontadas as perdas. Exclui subordens, pedidos vinculados e reposição Full. A projeção considera entrada integral sem novas vendas. Recalcule após a entrada efetiva e confira custo, margem e vigência antes de aderir.
+
 ### Etapa 2. Gestão de participações por anúncio
 
 | Campanha | Operações desta entrega, conforme estado e condições atuais |
@@ -44,11 +55,14 @@ A leitura das contas conectadas confirmou campanhas tradicionais, relâmpago, SM
 
 A página usa `POST /api/operations/ml-promotions`, com sessão e origem do BR Steel. Esse POST também transporta consultas. O MCP usa o consentimento OAuth da conexão. As permissões da página valem nos dois canais. Novas capacidades não são concedidas retroativamente. A conexão deve autorizar a análise e, em separado, a gestão. A cópia congelada do piloto PostgreSQL não expõe operações externas.
 
+Para atualizar uma conexão, refaça a autorização no cliente MCP e selecione **Analisar promoções do Mercado Livre**, **Consultar estoque** e **Consultar vendas**. Para projetar entradas, selecione também **Consultar produção**. O usuário precisa ter acesso às respectivas páginas, inclusive às ordens de produção para a projeção. A ausência desse último acesso mantém o comparativo de saldo atual e omite as ordens. Cada requisição MCP admite uma chamada de ferramenta para preservar a auditoria individual.
+
 | Ferramenta MCP | Como usar |
 | --- | --- |
 | `listar_contas_promocoes_ml` | Escolher a conta pelo identificador e conferir `canWrite`. |
 | `listar_campanhas_ml` | Passar `accountId`. Conferir campanha, situação, prazo e cobertura. |
 | `analisar_oportunidades_ml` | Informar `accountId`, `type`, `promotionId` e, para continuar, `cursor`. Comparar as páginas e campanhas relevantes antes de resumir. |
+| `comparar_oportunidades_ml` | Enviar uma ou duas campanhas em `campaigns`, cada uma com `accountId`, `type` e `promotionId`. Continuar cada `nextCursor` em `cursor` na campanha correspondente. Usar `reserveDays`, `excessDays` e `project` para simular critérios. Conferir `partial`, avisos, `belowReserve` e o SKU entre páginas. Apenas `kind=now` indica uma candidata atual para avaliar margem. |
 | `simular_promocao_ml` | Usar também `itemId`, `offerId` se presente, `operation` (join, update, remove), preço e estoque quando exigidos. `unitCost` é opcional. Apresentar os termos ao usuário e aguardar a decisão. |
 | `confirmar_promocao_ml` | Usar exclusivamente o token da prévia e a confirmação literal fornecida pelo usuário para aquela ação. Conferir o resultado. |
 | `conferir_promocao_ml` | Informar a referência da operação para conferir o estado e atualizar o registro local sem reenviar a alteração ao vendedor. |

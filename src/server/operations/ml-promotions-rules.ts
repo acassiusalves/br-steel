@@ -22,7 +22,7 @@ function expired(...dates: (string | null)[]) {
 
 export function exposeOffer(campaign: Campaign, offer: CampaignOffer, siblings = [offer], status?: 'active' | 'paused'): Opportunity {
   const { flexible, loyaltyPrice, listingStatus, ...item } = offer;
-  const currentListingStatus = status ?? listingStatus ?? null;
+  const currentListingStatus = status === 'paused' ? status : listingStatus;
   const actions: Opportunity['actions'] = [];
   let blockedReason: string | null = null;
   if (!acceptedTypes.has(campaign.type)) blockedReason = 'Tipo disponível para consulta.';
@@ -40,7 +40,7 @@ export function exposeOffer(campaign: Campaign, offer: CampaignOffer, siblings =
     blockedReason = 'Mais de uma oferta elegível do anúncio. A API exige um alvo único para este tipo.';
   } else if (offer.status === 'candidate') {
     if (expired(campaign.deadline)) blockedReason = 'Prazo de adesão encerrado.';
-    else if (currentListingStatus === 'paused') blockedReason = 'Ative o anúncio antes de aderir à campanha.';
+    else if (currentListingStatus !== 'active') blockedReason = 'Confirme que o anúncio está ativo antes de aderir à campanha.';
     else if (offer.stock === null) blockedReason = 'Estoque do anúncio a confirmar.';
     else if (offer.stock < Math.max(1, offer.minStock ?? 1)) blockedReason = 'Estoque insuficiente para adesão.';
     else if (requiresStock(campaign.type) && (offer.minStock === null || offer.maxStock === null || offer.maxStock < offer.minStock)) {
@@ -49,16 +49,16 @@ export function exposeOffer(campaign: Campaign, offer: CampaignOffer, siblings =
     else actions.push('join');
   } else if (participating(offer.status)) {
     if (campaign.type === 'SMART_LIGHTNING' && offer.status !== 'pending') blockedReason = 'A retirada desta oferta exige situação pendente.';
-    else if (requiresStock(campaign.type) && (!scheduled(offer.status) || expired(offer.start))) blockedReason = 'A retirada só é permitida antes do início da oferta relâmpago.';
+    else if (requiresStock(campaign.type) && (!scheduled(offer.status) || !offer.start || expired(offer.start))) blockedReason = 'A retirada exige data confirmada e só é permitida antes do início da oferta relâmpago.';
     else actions.push('remove');
-    if (campaign.type === 'DEAL' && currentListingStatus !== 'paused' && offer.price !== null && loyaltyPrice === null && !flexible) {
+    if (campaign.type === 'DEAL' && currentListingStatus === 'active' && offer.price !== null && loyaltyPrice === null && !flexible) {
       actions.unshift('update');
     }
   } else {
     blockedReason = 'Situação sem operação disponível.';
   }
   return {
-    itemId: item.itemId, offerId: item.offerId, title: item.title, sku: item.sku,
+    itemId: item.itemId, offerId: item.offerId, title: item.title, sku: item.sku, logistics: item.logistics,
     thumbnail: item.thumbnail, listingType: item.listingType, freeShipping: item.freeShipping,
     status: item.status, listingStatus: currentListingStatus, originalPrice: item.originalPrice, price: item.price,
     suggestedPrice: requiresPrice(campaign.type) ? item.suggestedPrice : null,
@@ -113,6 +113,6 @@ export function offerFingerprint(campaign: Campaign, offer: CampaignOffer) {
     offer.originalPrice, offer.suggestedPrice, offer.minPrice, offer.maxPrice, offer.minStock, offer.maxStock,
     offer.meliPercentage, offer.sellerPercentage, offer.start, offer.end, offer.flexible, offer.reservedStock,
     offer.boosted, offer.boostedPrice, offer.referenceId, offer.sku, offer.title, offer.stock, offer.listingStatus,
-    campaign.meliPercentage, campaign.sellerPercentage,
+    campaign.meliPercentage, campaign.sellerPercentage, offer.logistics,
   ]);
 }

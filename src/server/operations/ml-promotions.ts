@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import {
   PROMOTIONS_PAGE, promotionsSchema, promotionsSchemas,
@@ -16,6 +16,7 @@ import {
   asRecord, asString, listPromotionAccounts, openPromotionSeller, PromotionProviderError, type PromotionSeller,
 } from '@/server/integrations/ml-promotions-client';
 import { OperationError, requireOperation } from './common';
+import { readPromotionSupply } from '@/server/persistence/promotion-supply';
 import { promotionLedger, readPromotionAudit, type PromotionDispatch, type PromotionProviderEvidence } from './ml-promotions-ledger';
 import { exposeOffer, offerFingerprint, participating, selectOffer, validateIntent } from './ml-promotions-rules';
 
@@ -32,6 +33,8 @@ const ItemsCursor = z.object({
   accountId: z.string(), sellerId: z.string(), promotionId: z.string(), type: z.string(),
   listingStatus: z.enum(['active', 'paused']), cursor: z.string().nullable(), expires: z.number().int(),
   activeTotal: z.number().int().nullable(),
+  history: z.array(z.string()).max(100).optional(),
+  received: z.number().nonnegative().optional(),
 });
 type PreviewToken = z.infer<typeof PreviewToken>;
 
@@ -98,7 +101,7 @@ async function preview(context: AccessContext, input: PreviewInput): Promise<Pro
   const { campaign, item, finalPrice, fingerprint } = await inspectOffer(seller, input);
   const expires = Date.now() + ttl;
   const details: PreviewToken = { reference: randomUUID(), actor: actorKey(context), sellerId: seller.sellerId, expires, fingerprint, input };
-  const enabled = canWrite(context);
+  const enabled = !input.simulationOnly && canWrite(context);
   const warnings: string[] = enabled ? [] : ['Prévia de simulação. A confirmação de alterações está indisponível para este acesso.'];
   if (input.operation === 'remove' && ['UNHEALTHY_STOCK', 'PRE_NEGOTIATED'].includes(campaign.type)) {
     warnings.push('Ao retirar esta oferta, o anúncio deixa de ser candidato a esta promoção.');
@@ -151,7 +154,7 @@ async function checkChange(
 async function confirm(context: AccessContext, token: string, confirmation: string) {
   requireWrite(context);
   const details = unseal('preview', token, PreviewToken);
-  if (!details || details.actor !== actorKey(context) || details.expires <= Date.now()) {
+  if (!details || details.input.simulationOnly || details.actor !== actorKey(context) || details.expires <= Date.now()) {
     throw new OperationError('ML_PREVIEW_INVALID', 'A prévia expirou ou não pertence a este acesso. Gere uma nova.', 409);
   }
   if (confirmation !== confirmationText(details)) {
@@ -229,15 +232,17 @@ async function operationStatus(context: AccessContext, reference: string): Promi
   return { ...audit.current, action: 'status' };
 }
 
-async function items(seller: PromotionSeller, input: Extract<PromotionsInput, { action: 'items' }>): Promise<PromotionsResult> {
-  const state = input.cursor ? unseal('items', input.cursor, ItemsCursor) : null;
+async function items(seller: PromotionSeller, input: Extract<PromotionsInput, { action: 'items' }>, compare = false):
+Promise<Extract<PromotionsResult, {action:'items'}>> {
+  const purpose = compare ? 'compare' : 'items';
+  const state = input.cursor ? unseal(purpose, input.cursor, ItemsCursor) : null;
   if (input.cursor && (!state || state.expires <= Date.now() || state.accountId !== input.accountId ||
       state.sellerId !== seller.sellerId || state.promotionId !== input.promotionId || state.type !== input.type)) {
     throw new OperationError('ML_CURSOR_INVALID', 'A página de ofertas expirou. Atualize a campanha para recomeçar.', 409);
   }
   const listingStatus = state?.listingStatus ?? 'active';
   const campaign = await requireCampaign(seller, input);
-  const upstream = await listCampaignOffers(seller, campaign, state?.cursor ?? undefined, { listingStatus });
+  const upstream = await listCampaignOffers(seller, campaign, state?.cursor ?? undefined, { listingStatus, limit: compare ? 20 : undefined });
   const { offers, warnings } = await enrichCampaignOffers(seller, upstream.rows);
   const siblings = new Map<string, CampaignOffer[]>();
   for (const offer of offers) {
@@ -245,20 +250,63 @@ async function items(seller: PromotionSeller, input: Extract<PromotionsInput, { 
     group.push(offer);
     siblings.set(offer.itemId, group);
   }
-  const repeats = upstream.cursor !== null && upstream.cursor === state?.cursor;
+  const history = state?.history ?? [];
+  const digest = upstream.cursor ? createHash('sha256').update(upstream.cursor).digest('base64url').slice(0, 16) : null;
+  const repeats = digest !== null && (upstream.cursor === state?.cursor || history.includes(digest));
   if (repeats) warnings.push('O Mercado Livre repetiu o cursor. Atualize a campanha para consultar as ofertas seguintes.');
-  const more = !repeats && (upstream.cursor || listingStatus === 'active');
-  const activeTotal = listingStatus === 'active' ? upstream.total : state?.activeTotal ?? null;
-  const nextCursor = more ? seal('items', {
+  const capped = !!digest && history.length >= 100;
+  if (capped) warnings.push('Consulta parcial. A campanha atingiu o limite de páginas.');
+  const received = (state?.received ?? 0) + upstream.rows.length;
+  const more = !capped && !repeats && (upstream.cursor || (!compare && listingStatus === 'active'));
+  const activeTotal = listingStatus === 'active' ? upstream.total ?? state?.activeTotal ?? null : state?.activeTotal ?? null;
+  const incomplete = compare && !more && activeTotal !== null && received < activeTotal;
+  if (incomplete) warnings.push('O Mercado Livre encerrou a consulta antes do total informado.');
+  const token = more ? seal(purpose, {
     accountId: input.accountId, sellerId: seller.sellerId, promotionId: input.promotionId, type: input.type,
     listingStatus: upstream.cursor ? listingStatus : 'paused', cursor: upstream.cursor, expires: Date.now() + ttl, activeTotal,
+    history: digest ? [...history, digest] : [], received: digest ? received : 0,
   }) : null;
-  const total = listingStatus === 'paused' && activeTotal !== null && upstream.total !== null ? activeTotal + upstream.total : null;
+  const nextCursor = token && token.length <= 4096 ? token : null;
+  if (token && !nextCursor) warnings.push('A referência da próxima página excedeu o limite. Consulta parcial.');
+  const total = compare ? activeTotal :
+    listingStatus === 'paused' && activeTotal !== null && upstream.total !== null ? activeTotal + upstream.total : null;
   if (listingStatus === 'paused' && offers.length) warnings.push('Esta página contém anúncios pausados.');
   return {
     action: 'items', campaign, items: offers.map(offer => exposeOffer(campaign, offer, siblings.get(offer.itemId), listingStatus)),
-    nextCursor, total, warnings, partial: repeats || offers.length !== upstream.rows.length,
+    nextCursor, total, warnings, partial: repeats || capped || incomplete || token !== nextCursor || offers.length !== upstream.rows.length,
   };
+}
+
+export function requireSupplyAccess(context: AccessContext) {
+  requireOperation(context, 'promocoes:read', PROMOTIONS_PAGE);
+  requireOperation(context, 'estoque:read', '/estoque');
+  requireOperation(context, 'vendas:read', '/vendas');
+}
+
+function supplyAccess(context: AccessContext) {
+  try { requireSupplyAccess(context); }
+  catch { return { canAnalyze: false, canReadProduction: false }; }
+  try { requireOperation(context, 'producao:read', '/producao/ops'); }
+  catch { return { canAnalyze: true, canReadProduction: false }; }
+  return { canAnalyze: true, canReadProduction: true };
+}
+
+async function compareOffers(context: AccessContext, input: Extract<PromotionsInput, { action: 'compare' }>): Promise<PromotionsResult> {
+  requireSupplyAccess(context);
+  const { canReadProduction } = supplyAccess(context);
+  if (input.project && !canReadProduction) throw new OperationError('FORBIDDEN', 'Sem acesso à projeção das ordens de produção.', 403);
+  const sellers = new Map<string, Promise<PromotionSeller>>();
+  const pages = await Promise.all(input.campaigns.map(async target => {
+    const seller = sellers.get(target.accountId) ?? openPromotionSeller(target.accountId);
+    sellers.set(target.accountId, seller);
+    const page = await items(await seller, { action: 'items', ...target }, true);
+    return { accountId: target.accountId, campaign: page.campaign, items: page.items,
+      total: page.total, nextCursor: page.nextCursor, partial: page.partial, warnings: page.warnings };
+  }));
+  // Somente SKUs que o ML devolveu para o vendedor. Não aceitar vínculos ou saldos vindos do cliente.
+  const skus = new Set(pages.flatMap(page => page.items.flatMap(item => item.sku && item.logistics === 'local' ? [item.sku] : [])));
+  const supply = await readPromotionSupply([...skus], canReadProduction);
+  return { action: 'compare', pages, supply };
 }
 
 export async function mlPromotions(context: AccessContext, raw: PromotionsInput): Promise<PromotionsResult> {
@@ -268,10 +316,11 @@ export async function mlPromotions(context: AccessContext, raw: PromotionsInput)
     if (input.action === 'accounts') {
       const enabled = canWrite(context);
       return {
-        action: 'accounts', accounts: await listPromotionAccounts(), canWrite: enabled,
+        action: 'accounts', accounts: await listPromotionAccounts(), canWrite: enabled, ...supplyAccess(context),
         canCheckStatus: context.actor.role === 'Administrador' && (context.actor.source === 'web' || enabled),
       };
     }
+    if (input.action === 'compare') return await compareOffers(context, input);
     if (input.action === 'preview') return await preview(context, input);
     if (input.action === 'confirm') return await confirm(context, input.token, input.confirmation);
     if (input.action === 'status') return await operationStatus(context, input.reference);

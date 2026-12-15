@@ -15,6 +15,7 @@ const appVersion = 'v2';
 
 export type CampaignIdentity = Pick<Campaign, 'promotionId' | 'type'>;
 export type Listing = {
+  logistics: NonNullable<Opportunity['logistics']>;
   itemId: string;
   title: string;
   sku: string | null;
@@ -133,6 +134,7 @@ function normalizeOffer(value: unknown, listing?: Listing): CampaignOffer | null
     offerId: providerId(row.offer_id),
     title: listing?.title || itemId,
     sku: listing?.sku ?? null,
+    logistics: listing?.logistics ?? 'unknown',
     thumbnail: listing?.thumbnail ?? null,
     listingType: listing?.listingType ?? null,
     freeShipping: listing?.freeShipping ?? null,
@@ -166,24 +168,29 @@ export async function listCampaignOffers(
   seller: PromotionSeller,
   campaign: CampaignIdentity,
   cursor?: string,
-  filters?: { itemId?: string; listingStatus?: ListingStatus },
+  filters?: { itemId?: string; listingStatus?: ListingStatus; limit?: number },
 ) {
   const response = await seller.get(`/seller-promotions/promotions/${encodeURIComponent(campaign.promotionId)}/items`, {
-    promotion_type: campaign.type, app_version: appVersion, limit: pageSize, search_after: cursor,
+    promotion_type: campaign.type, app_version: appVersion, limit: filters?.limit ?? pageSize, search_after: cursor,
     item_id: filters?.itemId, status_item: filters?.listingStatus,
   });
   const { rows, paging } = resultRows(response);
   return { rows, cursor: asString(paging.searchAfter) || asString(paging.search_after), total: units(paging.total) };
 }
 
-function directSku(row: Record<string, unknown>) {
-  const custom = asString(row.seller_custom_field);
-  if (custom) return custom;
-  for (const value of Array.isArray(row.attributes) ? row.attributes : []) {
-    const attribute = asRecord(value);
-    if (attribute.id === 'SELLER_SKU') return asString(attribute.value_name);
+function listingSku(row: Record<string, unknown>) {
+  const codes = new Set<string>();
+  for (const part of [row, ...(Array.isArray(row.variations) ? row.variations.map(asRecord) : [])]) {
+    const values = [asString(part.seller_custom_field)];
+    for (const value of Array.isArray(part.attributes) ? part.attributes : []) {
+      const attribute = asRecord(value);
+      if (attribute.id === 'SELLER_SKU') values.push(asString(attribute.value_name));
+    }
+    if (part !== row && !values.some(Boolean)) return null;
+    for (const code of values) if (code) codes.add(code);
   }
-  return null;
+  const [sku] = codes;
+  return codes.size === 1 && sku.length <= 100 && !sku.includes('\0') ? sku : null;
 }
 
 function normalizeThumbnail(value: unknown) {
@@ -201,16 +208,16 @@ function normalizeThumbnail(value: unknown) {
 function normalizeListing(value: unknown, seller: PromotionSeller): Listing | null {
   const row = asRecord(value);
   const id = asString(row.id);
-  if (!id || !itemIdPattern.test(id) || String(row.seller_id) !== seller.sellerId) return null;
-  const variationSkus = new Set(
-    (Array.isArray(row.variations) ? row.variations : []).map(variation => directSku(asRecord(variation))).filter(Boolean),
-  );
+  if (!id || !itemIdPattern.test(id) || String(row.seller_id) !== seller.sellerId || row.currency_id !== 'BRL') return null;
+  const logistic = asString(asRecord(row.shipping).logistic_type);
   const listingTypeId = asString(row.listing_type_id);
   const freeShipping = asRecord(row.shipping).free_shipping;
   return {
     itemId: id,
     title: asString(row.title) || asString(row.family_name) || id,
-    sku: directSku(row) ?? (variationSkus.size === 1 ? [...variationSkus][0] : null),
+    sku: listingSku(row),
+    logistics: logistic === 'fulfillment' ? 'full' :
+      ['cross_docking', 'self_service', 'drop_off', 'xd_drop_off'].includes(logistic ?? '') ? 'local' : 'unknown',
     stock: units(row.available_quantity),
     status: asString(row.status),
     currency: asString(row.currency_id),

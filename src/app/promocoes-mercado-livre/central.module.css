@@ -178,7 +178,7 @@
   .tasks button span { height: 100%; }
   .search { width: 100%; }
   .search input, .modal input, .modal select { font-size: 1rem; }
-  .segment { width: 100%; }
+  .segment { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 14px; }
   .segment button { flex: auto; min-height: 40px; padding-inline: 6px; font-size: .8125rem; }
   .chips > button:not(.link), .chips select, .filterButton, .link, .primary, .dates button { min-height: 40px; }
   .chips label, .tools .link { margin-left: 0; }

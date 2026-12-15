@@ -16,17 +16,21 @@ import {
 import { PromotionResultAlert, type PromotionStatusResult } from './PromotionStatus';
 import { dateTime, errorText, money, operationNames, parseAmount, percent, requestPromotion, statusLabel } from './promotion-display';
 
-export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, initialCost, returnFocusTo, fallbackFocusId, onClose }: {
+export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, initialCost, simulationOnly = false, onlyOperation, stockLimit, returnFocusTo, fallbackFocusId, onClose }: {
   account: PromotionAccount;
   campaign: Campaign;
   item: Opportunity;
   canCheckStatus: boolean;
   initialCost?: number;
+  simulationOnly?: boolean;
+  onlyOperation?: PromotionOperation;
+  stockLimit?: number;
   returnFocusTo?: HTMLButtonElement | null;
   fallbackFocusId?: string;
   onClose: (refresh: boolean) => void;
 }) {
-  const [operation, setOperation] = useState<PromotionOperation | null>(item.actions[0] ?? null);
+  const actions = onlyOperation ? item.actions.filter(action => action === onlyOperation) : item.actions;
+  const [operation, setOperation] = useState<PromotionOperation | null>(actions[0] ?? null);
   const initialPrice = pricing(item).price;
   const [price, setPrice] = useState(initialPrice === null ? '' : initialPrice.toFixed(2).replace('.', ','));
   const [stock, setStock] = useState('');
@@ -64,6 +68,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
 
   const editPrice = operation !== null && operation !== 'remove' && requiresPrice(campaign.type);
   const editStock = operation === 'join' && requiresStock(campaign.type);
+  const maxStock = Math.min(stockLimit ?? 999_999, 999_999);
   const proposedPrice = editPrice ? parseAmount(price) : null;
   const parsedCost = parseAmount(cost);
   const validCost = !cost.trim() || (parsedCost !== null && parsedCost > 0 && parsedCost <= 99_999_999);
@@ -92,8 +97,8 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
       setError('Informe um preço promocional positivo, com até duas casas decimais.');
       return;
     }
-    if (editStock && (!/^\d+$/.test(stock) || Number(stock) < 1 || Number(stock) > 999_999)) {
-      setError('Informe uma quantidade inteira entre 1 e 999.999 unidades.');
+    if (editStock && (!/^\d+$/.test(stock) || Number(stock) < 1 || Number(stock) > maxStock)) {
+      setError('Informe uma quantidade inteira entre 1 e ' + maxStock.toLocaleString('pt-BR') + ' unidades.');
       return;
     }
 
@@ -103,6 +108,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
       price: editPrice ? proposedPrice ?? undefined : undefined,
       stock: editStock ? Number(stock) : undefined,
       unitCost: parsedCost ?? undefined,
+      ...(simulationOnly ? { simulationOnly: true } : {}),
     });
     if (!input.success) {
       setError('Confira a identificação da campanha e os campos de preço, estoque e custo.');
@@ -127,7 +133,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
   }
 
   async function confirm() {
-    if (!preview?.token || expired || !(Date.now() < Date.parse(preview.expiresAt))
+    if (simulationOnly || !preview?.token || expired || !(Date.now() < Date.parse(preview.expiresAt))
       || confirmation !== preview.confirmation || submitting.current || completed) return;
 
     submitting.current = true;
@@ -228,13 +234,13 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
           </Alert>
         )}
 
-        {item.actions.length > 0 && !completed && (
+        {actions.length > 0 && !completed && (
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="promotion-operation">Operação</Label>
               <Select value={operation ?? undefined} disabled={busy !== null} onValueChange={(value: PromotionOperation) => { setOperation(value); invalidate(); }}>
                 <SelectTrigger id="promotion-operation"><SelectValue /></SelectTrigger>
-                <SelectContent>{item.actions.map((action) => <SelectItem key={action} value={action}>{operationNames[action]}</SelectItem>)}</SelectContent>
+                <SelectContent>{actions.map((action) => <SelectItem key={action} value={action}>{operationNames[action]}</SelectItem>)}</SelectContent>
               </Select>
             </div>
             {editPrice && (
@@ -246,7 +252,10 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
             {editStock && (
               <div className="space-y-1.5">
                 <Label htmlFor="promotion-stock">Estoque para a promoção (un.)</Label>
-                <Input id="promotion-stock" inputMode="numeric" placeholder="0" value={stock} disabled={busy !== null} onChange={(event) => { setStock(event.target.value); invalidate(); }} />
+                <Input id="promotion-stock" inputMode="numeric" placeholder="0" value={stock} disabled={busy !== null}
+                  aria-describedby={stockLimit !== undefined ? 'promotion-stock-limit' : undefined}
+                  onChange={(event) => { setStock(event.target.value); invalidate(); }} />
+                {stockLimit !== undefined && <p id="promotion-stock-limit" className="text-xs text-muted-foreground">Simule até {maxStock.toLocaleString('pt-BR')} unidades neste cenário.</p>}
               </div>
             )}
           </div>
@@ -283,9 +292,10 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
               {preview.input.stock !== undefined && <Detail name="Estoque para a promoção" value={`${preview.input.stock} un.`} />}
             </dl>
             {preview.warnings.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">{preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
-            {!preview.token && <p className="text-sm font-medium">A confirmação está indisponível para esta prévia.</p>}
+            {simulationOnly ? <p className="text-sm font-medium">Prévia somente para simulação.</p>
+              : !preview.token && <p className="text-sm font-medium">A confirmação está indisponível para esta prévia.</p>}
             {expired && <p role="status" className="text-sm text-destructive">A prévia expirou. Gere outra para continuar.</p>}
-            {preview.token && !expired && (
+            {!simulationOnly && preview.token && !expired && (
               <div className="space-y-1.5">
                 <Label htmlFor="promotion-confirmation">Para confirmar, digite <strong className="break-all">{preview.confirmation}</strong></Label>
                 <Input id="promotion-confirmation" value={confirmation} autoComplete="off" spellCheck={false} disabled={busy !== null} onChange={(event) => setConfirmation(event.target.value)} />
@@ -311,12 +321,12 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
             {busy === 'status' ? 'Conferindo…' : 'Conferir resultado'}
           </Button>}
           {operation && !completed && (
-            <Button variant={preview?.token && !expired ? 'outline' : 'default'} onClick={() => void makePreview()} disabled={busy !== null}>
+            <Button variant={!simulationOnly && preview?.token && !expired ? 'outline' : 'default'} onClick={() => void makePreview()} disabled={busy !== null}>
               {busy === 'preview' && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
               {busy === 'preview' ? 'Gerando prévia…' : preview ? 'Gerar nova prévia' : 'Gerar prévia'}
             </Button>
           )}
-          {preview?.token && !expired && !completed && (
+          {!simulationOnly && preview?.token && !expired && !completed && (
             <Button variant={preview.input.operation === 'remove' ? 'destructive' : 'default'} onClick={() => void confirm()} disabled={busy !== null || confirmation !== preview.confirmation}>
               {busy === 'confirm' && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
               {busy === 'confirm' ? 'Aguardando Mercado Livre…' : 'Confirmar no Mercado Livre'}

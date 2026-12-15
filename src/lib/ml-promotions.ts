@@ -1,19 +1,26 @@
 import { z } from 'zod';
+import type { SupplyPage, SupplySnapshot } from './promotion-supply';
 
 export const PROMOTIONS_PAGE = '/promocoes-mercado-livre';
 const accountId = z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/);
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,160}$/);
 const campaign = { accountId, promotionId: id, type: z.string().regex(/^[A-Z0-9_]{1,60}$/) };
 const money = z.number().positive().max(99_999_999).multipleOf(0.01);
+const comparisonTarget = z.object({ ...campaign, cursor: z.string().min(1).max(4096).optional() }).strict();
 export const promotionsSchemas = {
   accounts: z.object({ action: z.literal('accounts') }).strict(),
   campaigns: z.object({ action: z.literal('campaigns'), accountId }).strict(),
   items: z.object({ action: z.literal('items'), ...campaign, cursor: z.string().min(1).max(4096).optional() }).strict(),
+  compare: z.object({
+    action: z.literal('compare'), campaigns: z.array(comparisonTarget).min(1).max(2),
+    reserveDays: z.number().int().min(1).max(365).optional(),
+    excessDays: z.number().int().min(1).max(365).optional(), project: z.boolean().optional(),
+  }).strict(),
   preview: z.object({
     action: z.literal('preview'), ...campaign, itemId: z.string().regex(/^MLB[0-9]{5,20}$/),
     offerId: id.optional(), operation: z.enum(['join', 'update', 'remove']),
     price: money.optional(), stock: z.number().int().positive().max(999999).optional(),
-    unitCost: money.optional(),
+    unitCost: money.optional(), simulationOnly: z.boolean().optional(),
   }).strict(),
   status: z.object({ action: z.literal('status'), reference: z.string().uuid() }).strict(),
   confirm: z.object({
@@ -22,7 +29,7 @@ export const promotionsSchemas = {
   }).strict(),
 };
 export const promotionsSchema = z.discriminatedUnion('action', [
-  promotionsSchemas.accounts, promotionsSchemas.campaigns, promotionsSchemas.items,
+  promotionsSchemas.accounts, promotionsSchemas.campaigns, promotionsSchemas.items, promotionsSchemas.compare,
   promotionsSchemas.preview, promotionsSchemas.confirm, promotionsSchemas.status,
 ]);
 export type PromotionsInput = z.infer<typeof promotionsSchema>;
@@ -35,6 +42,7 @@ export type Campaign = {
   meliPercentage?: number | null; sellerPercentage?: number | null;
 };
 export type Opportunity = {
+  logistics?: 'local' | 'full' | 'unknown';
   itemId: string; offerId: string | null; title: string; sku: string | null; status: string;
   originalPrice: number | null; price: number | null; suggestedPrice: number | null;
   minPrice: number | null; maxPrice: number | null;
@@ -54,7 +62,9 @@ export type PromotionPreview = {
   confirmation: string; warnings: string[];
 };
 export type PromotionsResult =
-  | { action: 'accounts'; accounts: PromotionAccount[]; canWrite: boolean; canCheckStatus: boolean }
+  | { action: 'accounts'; accounts: PromotionAccount[]; canWrite: boolean; canCheckStatus: boolean;
+      canAnalyze: boolean; canReadProduction: boolean }
+  | { action: 'compare'; pages: SupplyPage[]; supply: SupplySnapshot }
   | { action: 'campaigns'; campaigns: Campaign[]; partial: boolean }
   | { action: 'items'; partial: boolean; campaign: Campaign; items: Opportunity[]; nextCursor: string | null; total: number | null; warnings: string[] }
   | PromotionPreview
