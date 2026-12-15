@@ -7,6 +7,7 @@ import { McpHttpError } from './errors';
 import { createMcpServer } from './registry';
 import { consumeRateLimit } from './rate-limit';
 import { auditRead } from './audit';
+import { promotionTools } from './promotion-tools';
 import { readTools } from './read-tools';
 function headers(request: Request, config?: McpConfig) {
   const output = new Headers({ 'cache-control': 'no-store', vary: 'Origin', 'x-content-type-options': 'nosniff' });
@@ -65,7 +66,7 @@ export async function handleMcp(request: Request): Promise<Response> {
     if (parsedBody && !Array.isArray(parsedBody) && typeof parsedBody === 'object' && 'method' in parsedBody && parsedBody.method === 'tools/call') {
       const params = 'params' in parsedBody && parsedBody.params && typeof parsedBody.params === 'object' ? parsedBody.params : {};
       const name = 'name' in params && typeof params.name === 'string' ? params.name : '';
-      call = { name: readTools.some(t => t.name === name) ? name : 'unknown', arguments: 'arguments' in params ? params.arguments : {} };
+      call = { name: [...readTools, ...promotionTools].some(t => t.name === name) ? name : 'unknown', arguments: 'arguments' in params ? params.arguments : {} };
     }
     await consumeRateLimit(principal, call ? 'read' : 'protocol');
     const server = createMcpServer(principal.context);

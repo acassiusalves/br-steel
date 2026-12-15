@@ -7,4 +7,6 @@ export const mcpCapabilities: Array<{ key: Capability; label: string; descriptio
   { key: 'insumos:write', label: 'Movimentar insumos', description: 'Registrar entradas e saídas e ajustar limites locais.', pages: ['/insumos'], write: true, writeRoles: ['Administrador', 'Operador'] },
   { key: 'producao:read', label: 'Consultar produção', description: 'Lotes, itens e andamento no Kanban.', pages: ['/producao', '/producao/kanban', '/producao/engenharia', '/producao/ops', '/producao/quadro'], write: false },
   { key: 'producao:write', label: 'Alterar produção', description: 'Criar lotes e atualizar seu andamento.', pages: ['/producao', '/producao/kanban', '/producao/engenharia', '/producao/ops', '/producao/quadro'], write: true, writeRoles: ['Administrador', 'Operador', 'Produção'] },
+  { key: 'promocoes:read', label: 'Analisar promoções do Mercado Livre', description: 'Consultar contas conectadas, campanhas, preços, estoque e simular ofertas.', pages: ['/promocoes-mercado-livre'], write: false },
+  { key: 'promocoes:write', label: 'Gerenciar promoções do Mercado Livre', description: 'Após confirmar a prévia, aderir, alterar preço ou retirar uma oferta. Requer acesso à análise de promoções.', pages: ['/promocoes-mercado-livre'], write: true, writeRoles: ['Administrador'] },
 ];

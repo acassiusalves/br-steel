@@ -28,6 +28,7 @@ import {
   Settings,
   ShoppingCart,
   Store,
+  Tag,
   User,
   Users,
   Warehouse,
@@ -106,6 +107,7 @@ const allNavItems: NavItem[] = [
     label: "Marketplace",
     subItems: [
       { href: "/anuncios-mercado-livre", icon: Store, label: "Anúncios ML" },
+      { href: "/promocoes-mercado-livre", icon: Tag, label: "Promoções ML" },
       { href: "/analise-ads", icon: BarChart3, label: "Análise Ads" },
       { href: "/buscar-mercado-livre", icon: Search, label: "Buscar ML" },
       { href: "/atendimento/chat", icon: MessageCircle, label: "Atendimento" },

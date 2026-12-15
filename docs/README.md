@@ -10,6 +10,11 @@
 - [Catálogo de scripts](../scripts/README.md) para escolher o comando e entender seu efeito antes de executar.
 - [Provedor OAuth local do MCP](mcp-oauth-provider-local.md) para testar o fluxo com um provedor dedicado.
 
+## Mercado Livre
+
+- [Promoções no BR Steel](plano-promocoes-mercado-livre.md) descreve a página, o cálculo de prioridade, o MCP e a ativação comercial.
+- [Referência da API de promoções](mercado-livre-promocoes-api.md) reúne contratos, restrições e fontes oficiais por família.
+
 ## Procedimentos por ambiente
 
 Confirme o destino e o estado atual antes de seguir um procedimento datado. Valide as variáveis pelo nome e mantenha os valores fora do Git.
