@@ -29,6 +29,7 @@ export const pagePermissions: Record<string, string[]> = {
     '/estoque': ['Administrador', 'Operador', 'Vendedor'],
     '/atendimento/chat': ['Administrador', 'Operador', 'Vendedor'],
     '/anuncios-mercado-livre': ['Administrador', 'Operador', 'Vendedor'],
+    '/promocoes-mercado-livre': ['Administrador', 'Vendedor'],
     '/analise-ads': ['Administrador', 'Operador', 'Vendedor'],
     '/buscar-mercado-livre': ['Administrador', 'Operador', 'Vendedor'],
     '/configuracoes': ['Administrador'],

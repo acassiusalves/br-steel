@@ -35,6 +35,8 @@ export type QueueInvoiceDemandRead = {
   ignored: { invoice: string; sku: string; quantity: number }[];
   invoiceCount: number;
   pendingInvoices: number;
+  /** Detalhes ausentes ou de outra situação, sem contar rechecagens de itens já copiados. */
+  missingDetails?: number;
   listedAt: Date | null;
   coveredFrom: string | null;
   coveredTo: string | null;
@@ -46,6 +48,7 @@ type QueueDemandRow = {
   ignored: (QueueLine & { invoice: string })[];
   invoice_count: number;
   pending_invoices: number;
+  missing_details: number;
   listed_at: Date | null;
   covered_from: string | null;
   covered_to: string | null;
@@ -233,6 +236,7 @@ export function createPostgresSalesInvoices(pool: Pool, reader: BlingInvoiceRead
          )
          select (select count(*)::int from notes) as invoice_count,
            (select count(*)::int from notes where ${detailsDue('statement_timestamp()')}) as pending_invoices,
+           (select count(*)::int from notes where items_situation is distinct from situation) as missing_details,
            (select coalesce(json_agg(totals), '[]'::json) from totals) as totals,
            (select coalesce(json_agg(json_build_object('invoice', invoice, 'sku', sku, 'cfop', cfop, 'quantity', quantity)
                order by issued_at desc, bling_id desc, position), '[]'::json) from lines where quantity > $4) as ignored,
@@ -246,7 +250,7 @@ export function createPostgresSalesInvoices(pool: Pool, reader: BlingInvoiceRead
       const ignored = data.ignored.filter(line => isQueueSaleCfop(line.cfop))
         .map(({ invoice, sku, quantity }) => ({ invoice, sku, quantity }));
       return {
-        sold, ignored, invoiceCount: data.invoice_count, pendingInvoices: data.pending_invoices,
+        sold, ignored, invoiceCount: data.invoice_count, pendingInvoices: data.pending_invoices, missingDetails: data.missing_details,
         listedAt: data.listed_at, coveredFrom: data.covered_from, coveredTo: data.covered_to,
       };
     },

@@ -34,6 +34,7 @@ export async function eligibleCapabilities(local: Awaited<ReturnType<typeof requ
     capabilities: mcpCapabilities.map(item => item.key) };
   return mcpCapabilities.filter(capability => {
     if (capability.write && process.env.MCP_WRITES_ENABLED !== 'true') return false;
+    if (capability.key === 'promocoes:write' && process.env.ML_PROMOTIONS_WRITES_ENABLED !== 'true') return false;
     return capability.pages.some(page => { try { requireCapability(context, capability.key, page); return true; } catch { return false; } });
   });
 }
@@ -93,6 +94,9 @@ export async function decideAuthorization(request: Request, authorizationId: str
   const allowed = await eligibleCapabilities(local);
   if (decision === 'approve' && (!capabilities.length || capabilities.some(cap => !allowed.some(item => item.key === cap)))) {
     throw new OAuthError('CAPABILITY_DENIED', 'Você não tem permissão para todas as operações selecionadas.', 403);
+  }
+  if (decision === 'approve' && capabilities.includes('promocoes:write') && !capabilities.includes('promocoes:read')) {
+    throw new OAuthError('CAPABILITY_DENIED', 'Selecione também a análise de promoções para permitir a gestão.', 403);
   }
   const { intent, approvalId } = await beginDecision(authorizationId, local, session.sub, decision === 'approve' ? [...new Set(capabilities)] : null);
   const provider = getOAuthProvider();

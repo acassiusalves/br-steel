@@ -92,6 +92,24 @@ class RequestQueue {
 
 const requestQueue = new RequestQueue();
 
+/** Consulta protegida pelo mesmo limitador, usando o token já armazenado. */
+export async function blingGetWithoutRefresh(url: string): Promise<{ data?: unknown }> {
+  const endpoint = new URL(url);
+  if (endpoint.origin !== 'https://api.bling.com.br' || !endpoint.pathname.startsWith('/Api/v3/') || endpoint.username || endpoint.password) {
+    throw new Error('Destino Bling inválido.');
+  }
+  if (process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Bling externo não é acessado pelo ambiente emulado.');
+  await requestQueue.waitForTurn();
+  const { accessToken, expiresAt } = await getFullBlingCredentials();
+  if (!accessToken || (expiresAt && expiresAt <= Date.now())) throw new Error('Token Bling indisponível para consulta.');
+  const response = await fetch(endpoint, {
+    method: 'GET', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) throw new Error(`Consulta Bling indisponível (${response.status}).`);
+  return response.json();
+}
+
 export async function blingFetchWithRefresh(url: string, init?: RequestInit, retryCount = 0): Promise<any> {
   const endpoint = new URL(url);
   if (!['https://api.bling.com.br', 'https://www.bling.com.br'].includes(endpoint.origin) || !endpoint.pathname.startsWith('/Api/v3/') || endpoint.username || endpoint.password) throw new Error('Destino Bling inválido.');

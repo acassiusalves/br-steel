@@ -89,7 +89,20 @@ export default function ConsentClient({ authorizationId }: { authorizationId: st
             <legend className="mb-3 font-medium">Permissões no BR Steel</legend>
             {details.capabilities.length === 0 && <p className="text-sm">Sua conta não tem operações disponíveis para este conector.</p>}
             {details.capabilities.map(item => <label key={item.key} className="flex cursor-pointer items-start gap-3 rounded-md border p-3">
-              <input type="checkbox" className="mt-1 h-4 w-4" checked={selected.includes(item.key)} onChange={event => setSelected(values => event.target.checked ? [...values, item.key] : values.filter(key => key !== item.key))} />
+              <input type="checkbox" className="mt-1 h-4 w-4" checked={selected.includes(item.key)} onChange={event => {
+                const checked = event.target.checked;
+                setSelected(values => {
+                  const keys = new Set(values);
+                  if (checked) {
+                    keys.add(item.key);
+                    if (item.key === 'promocoes:write') keys.add('promocoes:read');
+                  } else {
+                    keys.delete(item.key);
+                    if (item.key === 'promocoes:read') keys.delete('promocoes:write');
+                  }
+                  return [...keys];
+                });
+              }} />
               <span><span className="font-medium">{item.label}{item.write ? ' (altera dados)' : ''}</span><span className="block text-sm text-muted-foreground">{item.description}</span></span>
             </label>)}
           </fieldset>

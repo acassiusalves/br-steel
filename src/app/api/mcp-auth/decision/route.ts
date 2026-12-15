@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { authorizationIdSchema, decideAuthorization } from '@/server/oauth/consent';
 import { oauthJson, readOAuthBody } from '@/server/oauth/http';
 const schema = z.object({ authorization_id: authorizationIdSchema, decision: z.enum(['approve', 'deny']),
-  capabilities: z.array(z.enum(['vendas:read', 'vendas:sync', 'estoque:read', 'insumos:read', 'insumos:write', 'producao:read', 'producao:write'])).max(7).default([]) }).strict();
+  capabilities: z.array(z.enum(['vendas:read', 'vendas:sync', 'estoque:read', 'insumos:read', 'insumos:write', 'producao:read', 'producao:write', 'promocoes:read', 'promocoes:write'])).max(9).default([]) }).strict();
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export async function POST(request: Request) {

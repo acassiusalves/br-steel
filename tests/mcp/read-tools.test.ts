@@ -15,7 +15,7 @@ it('registers thirteen authorized reads, rejects actor injection and coerced num
  const schema = tool('listar_pedidos').schema;
  expect(schema.parse({}).limit).toBe(50);
  for (const limit of [101, 0, '50']) expect(schema.safeParse({ limit }).success).toBe(false);
- const access = await run('consultar_meu_acesso'); expect(access.data.name).toBe('Actual Admin'); expect(access.data.capabilities).toEqual(['vendas:read','estoque:read','insumos:read','producao:read']);
+ const access = await run('consultar_meu_acesso'); expect(access.data.name).toBe('Actual Admin'); expect(access.data.capabilities).toEqual(['vendas:read','estoque:read','insumos:read','producao:read','promocoes:read']);
  expect((await run('consultar_meu_acesso', {}, { ...ctx, capabilities: [] })).data.capabilities).toEqual([]);
  await expect(run('consultar_meu_acesso', {}, { ...ctx, active: false })).rejects.toThrow();
  await expect(run('consultar_meu_acesso', {}, { ...ctx, actor: { ...ctx.actor, source: 'web' } })).rejects.toThrow();

@@ -8,6 +8,8 @@ import { adminDb, loadRules } from '../helpers/firestore';
 import { startIssuer, stopIssuer, mcpFixture, token, request, grantId } from './fixtures';
 import { assertFails } from '@firebase/rules-unit-testing';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
+import * as promotionClient from '@/server/integrations/ml-promotions-client';
+import * as supply from '@/server/persistence/promotion-supply';
 beforeAll(startIssuer); afterAll(stopIssuer); beforeEach(() => mcpFixture()); afterEach(() => vi.unstubAllEnvs());
 async function sdkClient() {
   const bearer = await token();
@@ -23,7 +25,12 @@ it('official SDK initializes, lists only read tools, calls real data, notifies a
   const { client, responses } = await sdkClient();
   try {
     expect(client.getServerVersion()?.name).toBe('br-steel');
-    const list = await client.listTools(); expect(list.tools).toHaveLength(13);
+    const list = await client.listTools(); expect(list.tools).toHaveLength(18);
+    expect(list.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
+      'listar_contas_promocoes_ml', 'listar_campanhas_ml', 'analisar_oportunidades_ml',
+      'comparar_oportunidades_ml', 'simular_promocao_ml',
+    ]));
+    expect(list.tools.some(tool => ['confirmar_promocao_ml', 'conferir_promocao_ml'].includes(tool.name))).toBe(false);
     expect(list.tools.every(t => t.annotations?.readOnlyHint === true)).toBe(true);
     expect(list.tools.find(t => t.name === 'listar_pedidos')?.inputSchema.additionalProperties).toBe(false);
     const summary = await client.callTool({ name: 'resumir_vendas', arguments: { from: '2026-09-01', to: '2026-09-02' } });
@@ -86,4 +93,51 @@ it('denies direct browser access to new durable state', async () => {
     const ref = doc(rules.unauthenticatedContext().firestore(), collection, 'test');
     await assertFails(getDoc(ref)); await assertFails(setDoc(ref, { allowed: true }));
   } } finally { await rules.cleanup(); }
+});
+
+it('compares one shared balance across sellers, protects projections and rejects unaudited batches', async () => {
+  const { client, bearer } = await sdkClient();
+  const mutate = vi.fn();
+  const campaigns = ['1111', '2222'].map(accountId => ({ accountId, promotionId: 'TEST', type: 'DEAL' }));
+  const seller = vi.spyOn(promotionClient, 'openPromotionSeller').mockImplementation(async accountId => {
+    const listing = { id: 'MLB100' + accountId, seller_id: accountId, status: 'active', currency_id: 'BRL',
+      seller_custom_field: 'SAME', shipping: { logistic_type: 'cross_docking' }, available_quantity: 80 };
+    return { accountId, sellerId: accountId, mutate, async get(path) {
+      if (path === '/items') return [{ code: 200, body: listing }];
+      if (path === '/seller-promotions/users/' + accountId) return { results: [{ id: 'TEST', type: 'DEAL', status: 'started' }], paging: { total: 1 } };
+      if (path === '/seller-promotions/promotions/TEST/items') return { results: [
+        { id: listing.id, status: 'candidate', original_price: 100, suggested_discounted_price: 90 },
+      ], paging: { total: 1 } };
+      throw new Error('Unexpected request');
+    } };
+  });
+  const read = vi.spyOn(supply, 'readPromotionSupply').mockImplementation(async (_, production) => ({
+    asOf: new Date().toISOString(), from: '2026-09-22', to: '2026-12-14', warnings: [],
+    rows: [{ sku: 'SAME', stock: 10, sold: 84, minimum: 5, inProduction: production ? 80 : null, issue: null }],
+  }));
+  const name = 'comparar_oportunidades_ml';
+  const compare = (project = false) => client.callTool({ name, arguments: { campaigns, project } });
+  try {
+    const result = await compare();
+    expect(read).toHaveBeenCalledWith(['SAME'], true);
+    expect(result.structuredContent).toMatchObject({ data: { groups: [
+      { kind: 'later', listingCount: 2, belowReserve: true, available: 10, extra: 0 },
+    ] } });
+    expect((await compare(true)).structuredContent).toMatchObject({ data: { groups: [
+      { kind: 'projected', belowReserve: false, available: 90, keep: 30, extra: 60 },
+    ] } });
+    const grant = adminDb.collection('mcpConnections').doc(grantId);
+    await grant.update({ capabilities: ['promocoes:read', 'estoque:read', 'vendas:read'] });
+    expect((await compare()).structuredContent).toMatchObject({ data: { groups: [{ kind: 'risk', inProduction: null }] } });
+    expect(read).toHaveBeenLastCalledWith(['SAME'], false);
+    seller.mockClear();
+    expect((await compare(true)).isError).toBe(true);
+    await grant.update({ capabilities: ['promocoes:read'] });
+    expect((await client.listTools()).tools.some(tool => tool.name === name)).toBe(false);
+    expect((await compare()).isError).toBe(true);
+    const batch = [{ id: 1, jsonrpc: '2.0', method: 'tools/call', params: { name, arguments: { campaigns } } }];
+    expect((await handleMcp(request(bearer, batch))).status).toBe(400);
+    expect(seller).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+  } finally { seller.mockRestore(); read.mockRestore(); await client.close(); }
 });

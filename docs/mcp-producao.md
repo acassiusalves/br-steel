@@ -2,6 +2,12 @@
 
 Publicado e habilitado em 12/09/2026 UTC, conforme autorização do usuário. O conector usa os usuários, as permissões e o banco operacional do BR Steel. A conexão pelo Claude pessoal em produção ainda aguarda validação do usuário. Escrita MCP permanece desabilitada.
 
+## Promoções do Mercado Livre
+
+O registro original abaixo descreve a primeira publicação. A [Central de promoções](plano-promocoes-mercado-livre.md) acrescenta cinco consultas e simulações ao catálogo do MCP, com até 18 ferramentas de leitura conforme o acesso efetivo. As conexões existentes precisam de novo consentimento para analisar promoções. A comparação de estoque exige também vendas e estoque. A projeção exige acesso à produção e às ordens. A comparação consulta o Mercado Livre, o saldo virtual no Bling e a base operacional do PCP.
+
+O consentimento de leitura mantém a gestão comercial desativada. A confirmação e a conferência de alterações dependem das permissões e configurações de escrita descritas no plano.
+
 ## Destinos e versão
 
 | Recurso | Destino |
@@ -35,7 +41,7 @@ Os três crons e os segredos das integrações existentes foram preservados. Os 
 
 O modo authenticated dispensa a lista manual de pilotos. Cada chamada continua verificando identidade OAuth, assinatura, audiência, cliente, concessão, versão da autenticação, usuário ativo, papel e permissões atuais. O consentimento não amplia o acesso além do permitido no sistema. Contas com senha inicial precisam concluir sua troca pessoal antes de autorizar o Claude.
 
-Há 12 ferramentas de leitura, filtradas pelo acesso efetivo: consultar acesso, listar/detalhar/resumir pedidos, estoque de produtos, insumos e movimentações, demanda/pedidos de produção, colunas/lotes/detalhes do Kanban. Não há ferramenta MCP de escrita publicada.
+Na primeira publicação havia 12 ferramentas de leitura, filtradas pelo acesso efetivo. Elas incluíam acesso, pedidos, estoque de produtos, insumos, movimentações, demanda, pedidos de produção e Kanban. A escrita ficou desativada.
 
 ## Verificação e próximo teste
 
