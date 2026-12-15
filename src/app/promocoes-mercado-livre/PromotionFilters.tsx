@@ -22,15 +22,8 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
   const [open, setOpen] = useState(false);
   const types = values(campaigns.map(c => c.type));
   const statuses = values([...groups.flatMap(group => group.rows.map(row => row.item.status)), filters.status].filter(Boolean));
-  const selected = campaigns.find(campaign => campaignKey(campaign) === filters.campaign);
-  const extra = [
-    { label: selected?.name ?? filters.campaign, clear: { campaign: '' } },
-    { label: filters.type && promotionTypeLabel(filters.type), clear: { type: '' } },
-    { label: filters.task && taskLabels[filters.task], clear: { task: '' as const } },
-    { label: filters.listing && listingLabels[filters.listing as keyof typeof listingLabels], clear: { listing: '' } },
-    { label: filters.sort !== 'priority' && sortLabels[filters.sort], clear: { sort: 'priority' as const } },
-  ].filter(item => item.label);
-  return <div className={styles.filters}>
+  const advanced = [filters.campaign, filters.type, filters.task, filters.listing, filters.status, filters.sort !== 'priority'].filter(Boolean).length;
+  return (
     <div className={styles.tools}>
       <div className={styles.search}>
         <Search size={17} aria-hidden />
@@ -38,11 +31,14 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
           placeholder="Título, SKU ou nº do anúncio" value={filters.query} onChange={e => update({ query: e.target.value })} />
       </div>
       <Dialog open={open} onOpenChange={value => { if (value) setDraft(filters); setOpen(value); }}>
-        <DialogTrigger className={styles.filterButton}><SlidersHorizontal size={17} /> Filtrar e ordenar</DialogTrigger>
+        <DialogTrigger className={styles.filterButton}><SlidersHorizontal size={17} /> Filtrar e ordenar{advanced > 0 && ' (' + advanced + ')'}</DialogTrigger>
         <DialogContent className={styles.modal}>
           <DialogTitle>Filtrar e ordenar</DialogTitle>
           <DialogDescription>Os filtros se aplicam aos anúncios já carregados desta conta.</DialogDescription>
           <form onSubmit={e => { e.preventDefault(); update(draft); setOpen(false); }}>
+            {draft.task && <button type="button" className={styles.link} aria-label={'Remover filtro ' + taskLabels[draft.task]} onClick={() => setDraft({ ...draft, task: '' })}>
+              {taskLabels[draft.task]} <X size={14} aria-hidden />
+            </button>}
             <label>Ordenar por<select value={draft.sort} onChange={e => setDraft({ ...draft, sort: e.target.value as Sort })}>
               {Object.entries(sortLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></label>
@@ -67,31 +63,16 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
           </form>
         </DialogContent>
       </Dialog>
-      <span aria-live="polite" className={styles.total}>{count(total)} {total === 1 ? 'anúncio' : 'anúncios'}{partial && ' até agora'}</span>
-      <Dialog>
-        <DialogTrigger className={styles.link}>Como comparar as margens</DialogTrigger>
-        <DialogContent className={styles.modal}>
-          <DialogTitle>Margem estimada por anúncio</DialogTitle>
-          <DialogDescription>Quando o Bling informa o custo do produto, a porcentagem inicial ainda não desconta frete, tarifa e outras despesas. Use “Completar custo” para incluí-las. Sem referência do Bling, informe o custo total por unidade.</DialogDescription>
-          <p>A comparação usa o mesmo custo nas propostas daquele anúncio. Para ajustar uma tarifa ou um frete que muda com o preço, abra a simulação da oferta.</p>
-          <p>A contribuição é o preço da oferta menos o custo total. A margem divide a contribuição pelo preço da oferta. O cálculo desconsidera repasses e descontos extras do Mercado Livre ao comprador.</p>
-          <p>A ordenação por margem prioriza anúncios com custo total. Os valores informados ficam nesta tela até trocar de conta, recarregar ou sair.</p>
-        </DialogContent>
-      </Dialog>
-    </div>
-    <div className={styles.chips}>
-      {(statuses.length > 1 || filters.status) && <select aria-label="Status das ofertas" data-active={!!filters.status} value={filters.status} onChange={e => update({ status: e.target.value })}>
-        <option value="">Todos os status</option>
-        {statuses.map(status => <option key={status} value={status}>{labelFor(status)}</option>)}
-      </select>}
-      <button aria-pressed={filters.subsidy} onClick={() => update({ subsidy: !filters.subsidy })}>Com aporte do ML</button>
-      {extra.map(({ label, clear }, i) => <button aria-label={'Remover filtro ' + label} key={i} onClick={() => update(clear)}>{label}<X size={14} /></button>)}
+      <div className={styles.chips}>
+        <button type="button" aria-pressed={filters.subsidy} onClick={() => update({ subsidy: !filters.subsidy })}>Com aporte do ML</button>
+        <label>Só ofertas prioritárias <Switch checked={filters.priority} onCheckedChange={value => update({ priority: value })}
+          className="data-[state=checked]:bg-[#2468da] data-[state=unchecked]:bg-neutral-300" /></label>
+      </div>
       {Object.keys(freshFilters).some(key => filters[key as keyof Filters] !== freshFilters[key as keyof Filters]) &&
-        <button className={styles.link} onClick={() => update(freshFilters)}>Limpar filtros</button>}
-      <label>Só ofertas prioritárias <Switch checked={filters.priority} onCheckedChange={value => update({ priority: value })}
-        className="data-[state=checked]:bg-[#2468da] data-[state=unchecked]:bg-neutral-300" /></label>
+        <button type="button" className={styles.link} onClick={() => update(freshFilters)}>Limpar filtros</button>}
+      <span aria-live="polite" className={styles.total}>{count(total)} {total === 1 ? 'anúncio' : 'anúncios'}{partial && ' até agora'}</span>
     </div>
-  </div>;
+  );
 }
 
 export function CostDialog({ group, save, close }: { group: OfferGroup; save: (value?: number) => void; close: () => void }) {

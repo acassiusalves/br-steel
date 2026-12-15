@@ -18,12 +18,14 @@ import { count, dateTime, errorText, money, operationNames, parseAmount, percent
 
 const confirmLabels = { join: 'Confirmar adesão', update: 'Confirmar alteração', remove: 'Confirmar retirada' };
 
-export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, initialCost, simulationOnly = false, onlyOperation, stockLimit, returnFocusTo, fallbackFocusId, onClose }: {
+export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, initialCost, simulationOnly = false, onlyOperation, stockLimit, returnFocusTo, fallbackFocusId, receipt, notice, onClose }: {
   account: PromotionAccount;
   campaign: Campaign;
   item: Opportunity;
   canCheckStatus: boolean;
   initialCost?: number;
+  receipt?: PromotionStatusResult;
+  notice?: string;
   simulationOnly?: boolean;
   onlyOperation?: PromotionOperation;
   stockLimit?: number;
@@ -33,15 +35,16 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
 }) {
   const actions = onlyOperation ? item.actions.filter(action => action === onlyOperation) : item.actions;
   const [operation, setOperation] = useState<PromotionOperation | null>(actions[0] ?? null);
-  const initialPrice = pricing(item).price;
+  const { price: initialPrice, discount: initialDiscount } = pricing(item);
   const [price, setPrice] = useState(initialPrice === null ? '' : initialPrice.toFixed(2).replace('.', ','));
+  const [discount, setDiscount] = useState<string | null>(null);
   const [stock, setStock] = useState('');
   const [cost, setCost] = useState(() => initialCost !== undefined && Number.isFinite(initialCost) && initialCost > 0
     ? initialCost.toFixed(2).replace('.', ',') : '');
   const [preview, setPreview] = useState<PromotionPreview | null>(null);
   const automatic = !simulationOnly && (initialCost !== undefined || item.blingProductCost !== undefined);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<PromotionStatusResult | null>(null);
+  const [result, setResult] = useState<PromotionStatusResult | null>(receipt ?? null);
   const [uncertain, setUncertain] = useState(false);
   const [busy, setBusy] = useState<'preview' | 'confirm' | 'status' | null>(null);
   const [expired, setExpired] = useState(false);
@@ -72,11 +75,15 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
   const editStock = operation === 'join' && requiresStock(campaign.type);
   const maxStock = Math.min(stockLimit ?? 999_999, 999_999);
   const proposedPrice = editPrice ? parseAmount(price) : null;
+  const reference = item.originalPrice;
+  const calculatedDiscount = pricing(item, proposedPrice).discount;
   const basis = promotionCost(item.blingProductCost, initialCost, cost);
   const validCost = operation === 'remove' || basis.valid;
   const unitCost = operation === 'remove' ? undefined : basis.total ?? undefined;
   const validStock = !editStock || (/^\d+$/.test(stock) && Number(stock) >= 1 && Number(stock) <= maxStock);
-  const validPrice = !editPrice || (proposedPrice !== null && proposedPrice > 0 && proposedPrice <= 99_999_999);
+  const validPrice = !editPrice || (proposedPrice !== null && proposedPrice > 0 && proposedPrice <= 99_999_999 &&
+    (reference === null || proposedPrice < reference) && (item.minPrice === null || proposedPrice >= item.minPrice) &&
+    (item.maxPrice === null || proposedPrice <= item.maxPrice));
   const estimatedPrice = operation === 'remove' ? null : preview ? preview.finalPrice : editPrice ? proposedPrice : undefined;
   const economics = pricing(preview?.item ?? item, estimatedPrice, basis.estimate);
   const completed = result !== null || uncertain;
@@ -91,6 +98,19 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
     setError(null);
   }, []);
 
+  function changeDiscount(value: string) {
+    setDiscount(value);
+    const rate = parseAmount(value);
+    // A porcentagem exibida é arredondada. Voltar a ela deve restaurar os centavos da oferta.
+    let nextPrice: number | null = null;
+    if (reference && rate !== null && rate > 0 && rate < 100) {
+      nextPrice = rate === initialDiscount ? initialPrice
+        : Math.round(Math.round(reference * 100) * (10000 - Math.round(rate * 100)) / 10000) / 100;
+    }
+    setPrice(nextPrice ? nextPrice.toFixed(2).replace('.', ',') : '');
+    invalidate();
+  }
+
   const makePreview = useCallback(async () => {
     if (!operation || previewRequest.current || completed) return;
     setError(null);
@@ -99,7 +119,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
       return;
     }
     if (!validPrice) {
-      setError('Informe um preço promocional positivo, com até duas casas decimais.');
+      setError('Confira a faixa permitida e informe um preço abaixo da referência, com até duas casas decimais.');
       return;
     }
     if (!validStock) {
@@ -131,6 +151,10 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
         setError('O SKU mudou. Feche esta janela e atualize os anúncios antes de continuar.');
         return;
       }
+      if (editPrice && fresh.item.originalPrice !== reference) {
+        setError('O preço de referência mudou. Feche esta janela e atualize os anúncios para recalcular o desconto.');
+        return;
+      }
       setPreview(fresh);
     } catch (failure) {
       if (!request.signal.aborted) setError(errorText(failure));
@@ -141,7 +165,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
       }
     }
   }, [account.accountId, campaign.promotionId, campaign.type, completed, editPrice, editStock, invalidate,
-    item.itemId, item.offerId, item.sku, maxStock, operation, proposedPrice, simulationOnly, stock, unitCost, validCost, validPrice, validStock]);
+    item.itemId, item.offerId, item.sku, maxStock, operation, proposedPrice, reference, simulationOnly, stock, unitCost, validCost, validPrice, validStock]);
 
   // Somente a leitura é automática. Alterar qualquer campo invalida a autorização anterior.
   const unchangedPrice = operation === 'update' && proposedPrice === item.price;
@@ -215,6 +239,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
           <DialogDescription className="[overflow-wrap:anywhere]">{account.name} ({account.accountId}) · {displayedCampaign.name} ({displayedCampaign.promotionId}) · {promotionTypeLabel(displayedCampaign.type)}</DialogDescription>
         </DialogHeader>
 
+        {notice && !completed && <p role="alert" className="text-sm font-medium text-amber-900 dark:text-amber-200">{notice}</p>}
         {result && <div ref={resultRef} tabIndex={-1} className="outline-none"><PromotionResultAlert result={result} /></div>}
 
         <div className="rounded-lg border bg-muted/30 p-3">
@@ -265,10 +290,20 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
                 <SelectContent>{actions.map((action) => <SelectItem key={action} value={action}>{operationNames[action]}</SelectItem>)}</SelectContent>
               </Select>
             </div>}
+            {editPrice && reference !== null && reference > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="promotion-discount">Desconto (%)</Label>
+                <Input id="promotion-discount" inputMode="decimal" placeholder="0,00"
+                  value={discount ?? (calculatedDiscount === null ? '' : String(calculatedDiscount).replace('.', ','))}
+                  disabled={busy === 'confirm'} aria-invalid={!validPrice} onChange={event => changeDiscount(event.target.value)} />
+              </div>
+            )}
             {editPrice && (
               <div className="space-y-1.5">
                 <Label htmlFor="promotion-price">Preço escolhido (R$)</Label>
-                <Input id="promotion-price" inputMode="decimal" placeholder="0,00" value={price} disabled={busy === 'confirm'} onChange={(event) => { setPrice(event.target.value); invalidate(); }} />
+                <Input id="promotion-price" inputMode="decimal" placeholder="0,00" value={price} disabled={busy === 'confirm'} aria-invalid={!validPrice}
+                  onChange={(event) => { setDiscount(null); setPrice(event.target.value); invalidate(); }} />
+                {!validPrice && <p className="text-xs text-destructive">Escolha um preço dentro da faixa da campanha e abaixo da referência.</p>}
                 {unchangedPrice && <p className="text-xs text-muted-foreground">Informe o novo preço para conferir as condições.</p>}
               </div>
             )}
@@ -345,7 +380,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
             {busy === 'status' ? 'Conferindo…' : 'Conferir resultado'}
           </Button>}
           {operation && !completed && (!preview || expired) && (
-            <Button type="button" onClick={() => void makePreview()} disabled={busy !== null || pendingValidation || unchangedPrice}>
+            <Button type="button" onClick={() => void makePreview()} disabled={busy !== null || pendingValidation || unchangedPrice || !validPrice || !validCost}>
               {(busy === 'preview' || pendingValidation) && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
               {busy === 'preview' || pendingValidation ? 'Conferindo condições…' : expired || error ? 'Atualizar condições' : 'Gerar prévia'}
             </Button>

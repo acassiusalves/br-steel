@@ -13,8 +13,9 @@ import { CostDialog, PromotionFilters } from './PromotionFilters';
 import ListingOffers from './ListingOffers';
 import SupplyOpportunities, { defaultSupplyCriteria, type SupplyCriteria } from './SupplyOpportunities';
 import { campaignKey, count, errorText, requestPromotion } from './promotion-display';
-import { freshFilters, groupRows, selectGroups, type Filters, type OfferRow } from './promotion-view';
+import { freshFilters, groupRows, selectGroups, type Filters } from './promotion-view';
 import { usePromotionFeed } from './usePromotionFeed';
+import { useOfferJoin, type OfferDetails } from './useOfferJoin';
 import styles from './central.module.css';
 
 const views = { quick: 'Visão geral', opportunities: 'Oportunidades', campaigns: 'Campanhas' } as const;
@@ -159,7 +160,8 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
   const [previousView, setPreviousView] = useState(view);
   const [editing, setEditing] = useState('');
   const [visible, setVisible] = useState(batch);
-  const [active, setActive] = useState<{ row: OfferRow; button: HTMLButtonElement } | null>(null);
+  const [active, setActive] = useState<OfferDetails | null>(null);
+  const direct = useOfferJoin(account, canWrite, feed.refresh, setActive);
   const [now, setNow] = useState(() => Date.now());
 
   if (previousView !== view) {
@@ -205,7 +207,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
   const label = 'Promoções de ' + account.name;
   const toolbar = <div className={styles.toolbar}>
     {tabs}
-    <button className={styles.link} onClick={feed.refresh} disabled={feed.loadingItems || feed.loadingCampaigns}>
+    <button className={styles.link} onClick={feed.refresh} disabled={feed.loadingItems || feed.loadingCampaigns || !!direct.busy}>
       <RefreshCw size={15} aria-hidden="true" className={feed.loadingItems || feed.loadingCampaigns ? 'animate-spin motion-reduce:animate-none' : ''} />Atualizar
     </button>
   </div>;
@@ -248,7 +250,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
           <strong>{Array.from(names).join(', ')}</strong> · {text}
         </li>)}
       </ul>}
-      {results.length ? <ListingOffers groups={results.slice(0, visible)} comparing={filters.task === 'compare'} canWrite={canWrite} onCost={g => setEditing(g.itemId)}
+      {results.length ? <ListingOffers groups={results.slice(0, visible)} comparing={filters.task === 'compare'} canWrite={canWrite} direct={direct} onCost={g => setEditing(g.itemId)}
         onView={(row, button) => setActive({ row, button })} />
         : feed.loadingItems ? <Loading label="Buscando anúncios…" /> : <div className={styles.empty}>
           <h2>{partial ? 'Ainda não há anúncios neste recorte' : 'Nenhum anúncio encontrado'}</h2>
@@ -267,6 +269,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
       setEditing('');
     }} />}
     {active && <PromotionPreviewDialog account={account} campaign={active.row.campaign} item={active.row.item}
+      receipt={active.receipt} notice={active.notice}
       initialCost={costs[active.row.item.itemId]} canCheckStatus={canCheckStatus} returnFocusTo={active.button}
       fallbackFocusId="promotion-search" onClose={refresh => { setActive(null); if (refresh) feed.refresh(); }} />}
   </section>;
