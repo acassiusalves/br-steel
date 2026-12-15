@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import * as React from 'react';
 import { Search, Download, RefreshCw, Package, AlertTriangle, CheckCircle, AlertCircle, Info, BellRing, ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight } from 'lucide-react';
 import DashboardLayout from '@/components/dashboard-layout';
@@ -154,7 +155,8 @@ export default function EstoqueClient() {
               Visualize e gerencie os níveis de estoque dos seus produtos em tempo real.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button asChild><Link href="/estoque?tab=acabados">Acabados e picking</Link></Button>
             <Button onClick={handleRefresh} disabled={isLoading} variant="outline">
               <RefreshCw className={`w-4 h-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
               Atualizar

@@ -179,6 +179,10 @@ const mergeProducts = (existing: BrSteelProduct, incoming: BrSteelProduct): BrSt
 };
 
 export async function fetchBrSteelProductsSheet(): Promise<BrSteelProductsSheetResult> {
+  if (process.env.FIRESTORE_EMULATOR_HOST && process.env.GCLOUD_PROJECT === "demo-brsteel-auth") {
+    const product = normalizeProductRow({SKU: "ZERO", "Tipo do Produto": "Produto de demonstração"}, 1, "Exemplo");
+    return {products: product ? [product] : [], sourceUrl: "", sheetName: "Exemplo", sourceSheets: [{name:"Exemplo",gid:"0",rows:1,products:1}], fetchedAt:new Date().toISOString(),totalRows:1};
+  }
   const sheetResults = await Promise.all(
     PRODUCT_SHEETS.map(async (sheet) => {
       const response = await fetch(getSheetCsvUrl(sheet.gid), {

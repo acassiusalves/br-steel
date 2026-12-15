@@ -11,8 +11,9 @@ export const tables = ['brsteel_import.runs','brsteel_import.state',
   ...['bling_products','holidays','loss_reasons','product_sheet_components','product_sheet_steps','product_sheets','production_lines','production_operations','production_order_batches','production_order_events','production_order_losses','production_order_step_pauses','production_order_steps','production_orders','production_phases','sales_invoice_items','sales_invoice_sync_state','sales_invoices','sales_item_products','work_periods',
     'work_team_members','work_team_operations','work_teams','worker_operations','workers'].map(n=>'brsteel_pcp.'+n),
   // Chamados de erros e melhorias: nascem no PostgreSQL e só existem aqui.
-  'brsteel_support.tickets'];
-const previousTables = tables.filter(name => name !== 'brsteel_pcp.sales_invoice_sync_state');
+  'brsteel_support.tickets','brsteel_finished.products','brsteel_finished.lots','brsteel_finished.events'];
+const beforeFinished = tables.filter(name => !name.startsWith('brsteel_finished.'));
+const previousTables = beforeFinished.filter(name => name !== 'brsteel_pcp.sales_invoice_sync_state');
 
 export function backupConnection(value, ca) {
   const u=new URL(value);
@@ -48,7 +49,7 @@ export async function privateLocation(path,kind,repo) {
   return actual;
 }
 
-const scope="('brsteel_ops','brsteel_import','brsteel_pcp','brsteel_support')";
+const scope="('brsteel_ops','brsteel_import','brsteel_pcp','brsteel_support','brsteel_finished')";
 export const catalogSql=`select jsonb_build_object(
   'tables',(select jsonb_agg(jsonb_build_array(n.nspname,c.relname,c.relrowsecurity,c.relforcerowsecurity,
     (select jsonb_agg(x::text order by x::text) from unnest(c.relacl) x)) order by n.nspname,c.relname)
@@ -84,7 +85,7 @@ async function readManifest(query, knownTables) {
   const catalog=(await query(catalogSql)).rows[0].catalog;
   const found = new Set(catalog.tables?.map(([schema, table]) => `${schema}.${table}`));
   if (catalog.tables?.length !== knownTables.length || knownTables.some(name => !found.has(name))
-      || catalog.tables.some(t => t[2] !== true) || catalog.constraints.filter(c => c[3] === 'f').length !== 55)
+      || catalog.tables.some(t => t[2] !== true) || catalog.constraints.filter(c => c[3] === 'f').length !== (knownTables === tables ? 56 : 55))
     throw new Error('Unexpected operational catalog');
   const rows=[];
   for (const name of knownTables) rows.push({name,...(await query(tableManifestSql(name))).rows[0]});
@@ -97,7 +98,7 @@ export function manifest(query) {
 
 export async function restoredManifest(query, expected) {
   const names = Array.isArray(expected?.tables) ? expected.tables.map(table => table?.name) : [];
-  const knownTables = isDeepStrictEqual(names, previousTables) ? previousTables : tables;
+  const knownTables = [tables, beforeFinished, previousTables].find(list => isDeepStrictEqual(names, list)) ?? tables;
   if (!isDeepStrictEqual(names, knownTables)) throw new Error('Unexpected saved operational manifest');
   const actual = await readManifest(query, knownTables);
   assertSameManifest(expected, actual);

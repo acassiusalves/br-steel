@@ -48,6 +48,15 @@ async function findProducts(get: typeof blingGetWithoutRefresh, skus: string[]) 
   throw new Error('Listagem do Bling sem cobertura para todos os SKUs.');
 }
 
+export function eligibleProductCost(product: ProductListItem | null) {
+  if (product?.tipo !== 'P' || product.situacao !== 'A' || (product.formato !== 'S' && product.formato !== 'E')) return undefined;
+  const raw = product.precoCusto;
+  const value = typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : raw;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 99_999_999) return undefined;
+  const cents = Math.round(value * 100);
+  return cents > 0 ? cents / 100 : undefined;
+}
+
 /** Usa o custo do próprio SKU, inclusive em kits, sem somar ou inferir custos dos componentes. */
 export async function readPromotionProductCosts(skus: string[], get = blingGetWithoutRefresh) {
   const costs = new Map<string, number>();
@@ -57,12 +66,8 @@ export async function readPromotionProductCosts(skus: string[], get = blingGetWi
     for (const [sku, candidates] of matches) {
       if (candidates.size !== 1) continue;
       const [product] = candidates.values();
-      if (product?.tipo !== 'P' || product.situacao !== 'A' || (product.formato !== 'S' && product.formato !== 'E')) continue;
-      const raw = product.precoCusto;
-      const value = typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : raw;
-      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 99_999_999) continue;
-      const cents = Math.round(value * 100);
-      if (cents > 0) costs.set(sku, cents / 100);
+      const cost = eligibleProductCost(product);
+      if (cost !== undefined) costs.set(sku, cost);
     }
   }
   return costs;

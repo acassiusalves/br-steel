@@ -10,6 +10,10 @@
 - [Catálogo de scripts](../scripts/README.md) para escolher o comando e entender seu efeito antes de executar.
 - [Provedor OAuth local do MCP](mcp-oauth-provider-local.md) para testar o fluxo com um provedor dedicado.
 
+## Fábrica
+
+- [Produtos, estoque de acabados e picking](estoque-acabados.md) cobre os controles de saldo, a operação e a validação local.
+
 ## Mercado Livre
 
 - [Promoções no BR Steel](plano-promocoes-mercado-livre.md) descreve a página, o cálculo de prioridade, o MCP e a ativação comercial.
