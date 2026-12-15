@@ -28,6 +28,14 @@ it('accepts preparation and enabled read-only while preserving production crons'
   expect(JSON.stringify(result)).not.toContain('sb_secret'); expect(JSON.stringify(result)).not.toContain('PRIVATE KEY');
  }
 });
+it('allows paired production writes only with the connector and OAuth enabled', () => {
+ const enabled = { ...fixture(), MCP_ENABLED: 'true', MCP_OAUTH_ENABLED: 'true', MCP_WRITES_ENABLED: 'true', ML_PROMOTIONS_WRITES_ENABLED: 'true' };
+ expect(validateMcpProduction(enabled, config).summary).toMatchObject({ phase: 'promotion-management', writes: true });
+ for (const key of ['MCP_ENABLED', 'MCP_OAUTH_ENABLED', 'MCP_WRITES_ENABLED', 'ML_PROMOTIONS_WRITES_ENABLED']) {
+  expect(validateMcpProduction({ ...enabled, [key]: 'false' }, config).summary).toBeNull();
+ }
+ expect(validateMcpProduction({ ...fixture(), ML_PROMOTIONS_WRITES_ENABLED: 'TRUE' }, config).summary).toBeNull();
+});
 it('accepts raw JSON forms supported by Firebase Admin initialization', () => {
  const raw = JSON.stringify(credential);
  for (const value of [raw, `  ${raw}  `, `"${raw}"`, raw.replaceAll('\\n', '\n')]) {

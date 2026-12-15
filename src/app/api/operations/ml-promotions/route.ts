@@ -11,6 +11,6 @@ export function POST(request: Request) {
   return operationJson(async () => {
     const input = promotionsSchema.parse(await readOperationBody(request));
     const context = await requireWebContext(request);
-    return { data: await mlPromotions(context, input) };
+    return { data: await mlPromotions({ ...context, refreshForWrite: () => requireWebContext(request) }, input) };
   });
 }

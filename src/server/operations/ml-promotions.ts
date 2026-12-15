@@ -58,8 +58,7 @@ function unseal<T>(purpose: string, token: string, schema: z.ZodType<T>) {
 
 function requireWrite(context: AccessContext) {
   requireOperation(context, 'promocoes:write', PROMOTIONS_PAGE);
-  if (process.env.ML_PROMOTIONS_WRITES_ENABLED !== 'true' ||
-      (context.actor.source === 'mcp' && process.env.MCP_WRITES_ENABLED !== 'true')) {
+  if (process.env.ML_PROMOTIONS_WRITES_ENABLED !== 'true') {
     throw new OperationError('WRITE_DISABLED', 'Alterações em promoções do Mercado Livre estão desabilitadas.', 403);
   }
 }
@@ -174,7 +173,15 @@ async function confirm(context: AccessContext, token: string, confirmation: stri
     if (current.fingerprint !== details.fingerprint || details.expires <= Date.now()) {
       throw new OperationError('ML_OFFER_CHANGED', 'A oferta mudou ou a prévia expirou. Gere uma nova prévia.', 409);
     }
-    requireWrite(context);
+    // A consulta ao provedor pode demorar. Verificar novamente a sessão ou concessão antes de enviar.
+    const fresh = await context.refreshForWrite?.();
+    if (!fresh || actorKey(fresh) !== details.actor) {
+      throw new OperationError('FORBIDDEN', 'Não foi possível reconfirmar o acesso à promoção.', 403);
+    }
+    requireWrite(fresh);
+    if (details.expires <= Date.now()) {
+      throw new OperationError('ML_PREVIEW_INVALID', 'A prévia expirou durante a verificação. Gere uma nova prévia.', 409);
+    }
     dispatch = {
       priorOfferIds: current.offers.filter(offer => participating(offer.status)).map(offer => offer.offerId),
       finalPrice: current.finalPrice, referenceId: current.offer.referenceId,

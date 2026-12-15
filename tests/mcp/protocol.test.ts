@@ -141,3 +141,67 @@ it('compares one shared balance across sellers, protects projections and rejects
     expect(mutate).not.toHaveBeenCalled();
   } finally { seller.mockRestore(); read.mockRestore(); await client.close(); }
 });
+
+it('checks promotion grants again before sending and verifies one join and one removal', async () => {
+  vi.stubEnv('MCP_WRITES_ENABLED', 'true');
+  vi.stubEnv('ML_PROMOTIONS_WRITES_ENABLED', 'true');
+  const { client } = await sdkClient();
+  const grant = adminDb.collection('mcpConnections').doc(grantId);
+  const read = ['promocoes:read'];
+  const management = [...read, 'promocoes:write'];
+  const target = { accountId: 'demo', itemId: 'MLB81111888', type: 'DEAL', promotionId: 'DEMO' };
+  const sellerId = '88881111';
+  const campaign = { id: target.promotionId, type: target.type, status: 'started' };
+  const listing = { id: target.itemId, seller_id: sellerId, currency_id: 'BRL', status: 'active', available_quantity: 5 };
+  let revoke = false;
+  let active = false;
+  const sends: string[] = [];
+  const seller = vi.spyOn(promotionClient, 'openPromotionSeller').mockResolvedValue({
+    accountId: target.accountId, sellerId,
+    async get(path) {
+      if (path === '/items/' + listing.id) return listing;
+      if (path === '/seller-promotions/users/' + sellerId) return { results: [campaign], paging: { total: 1 } };
+      const status = active ? 'started' : 'candidate';
+      if (path === '/seller-promotions/items/' + listing.id) return [{ ...campaign, status }];
+      if (path === '/seller-promotions/promotions/DEMO/items') {
+        if (revoke) await grant.update({ capabilities: read });
+        return { results: [{ id: listing.id, status, original_price: 100, suggested_discounted_price: 90, price: active ? 90 : null }], paging: { total: 1 } };
+      }
+      throw new Error('Unexpected demo path');
+    },
+    async mutate(_, change) {
+      sends.push(change.method);
+      active = change.method === 'POST';
+      return { status: active ? 201 : 204, body: null };
+    },
+  });
+  const invoke = async (name: string, args: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: args });
+    expect(result.isError).not.toBe(true);
+    return (result.structuredContent as { data: Record<string, unknown> }).data;
+  };
+  const preview = (operation: 'join' | 'remove') => invoke('simular_promocao_ml',
+    { ...target, operation, ...(operation === 'join' ? { price: 90 } : {}) });
+  const confirm = ({ token, confirmation }: Record<string, unknown>) => invoke('confirmar_promocao_ml', { token, confirmation });
+  try {
+    await grant.update({ capabilities: read });
+    expect((await preview('join')).token).toBeNull();
+    expect((await client.listTools()).tools.some(t => t.name === 'confirmar_promocao_ml')).toBe(false);
+    await grant.update({ capabilities: management });
+    expect((await invoke('consultar_meu_acesso', {})).capabilities).toEqual(management);
+    const interrupted = await preview('join');
+    revoke = true;
+    expect(await confirm(interrupted)).toMatchObject({ outcome: 'rejected' });
+    expect(sends).toEqual([]);
+    revoke = false;
+    await grant.update({ capabilities: management });
+    for (const operation of ['join', 'remove'] as const) {
+      const prepared = await preview(operation);
+      expect(await confirm(prepared)).toMatchObject({ outcome: 'verified' });
+      expect(await confirm(prepared)).toMatchObject({ outcome: 'verified' });
+      expect(await invoke('conferir_promocao_ml', { reference: prepared.reference })).toMatchObject({ outcome: 'verified' });
+    }
+    expect(sends).toEqual(['POST', 'DELETE']);
+    expect(active).toBe(false);
+  } finally { seller.mockRestore(); await client.close(); }
+});

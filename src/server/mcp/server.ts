@@ -73,7 +73,10 @@ export async function handleMcp(request: Request): Promise<Response> {
       call = { name: [...readTools, ...promotionTools].some(t => t.name === name) ? name : 'unknown', arguments: 'arguments' in params ? params.arguments : {} };
     }
     await consumeRateLimit(principal, call ? 'read' : 'protocol');
-    const server = createMcpServer(principal.context);
+    const server = createMcpServer({
+      ...principal.context,
+      refreshForWrite: async () => (await authenticateMcp(request)).context,
+    });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
       await server.connect(transport);

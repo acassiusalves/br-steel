@@ -4,6 +4,7 @@ import type { AccessContext, Capability } from '@/server/access/types';
 import type { OperationResult } from '@/types/operations';
 import { findUserById } from '@/server/access/users';
 import { mcpCapabilities } from '@/lib/mcp-capabilities';
+import { getPostgresPilotConfig } from './postgres-pilot-config';
 import { dateSchema, documentIdSchema, requireOperation, result, OperationError, serialize } from '@/server/operations/common';
 import { listSales, getSale, summarizeSales } from '@/server/operations/sales';
 import { listProductStock } from '@/server/operations/stock';
@@ -29,7 +30,9 @@ async function myAccess(context: AccessContext) {
  const user = await findUserById(context.actor.userId);
  if (!user || user.active === false || user.mustChangePassword || user.role !== context.actor.role) throw new OperationError('FORBIDDEN', 'Usuário indisponível.', 403);
  const capabilities: Capability[] = [], pages = new Set<string>();
- for (const definition of mcpCapabilities.filter(c => !c.write)) for (const page of definition.pages) {
+ const snapshot = getPostgresPilotConfig(context);
+ for (const definition of mcpCapabilities) for (const page of definition.pages) {
+  if (snapshot && definition.key.startsWith('promocoes:')) continue;
   try { requireOperation(context, definition.key, page); if (!capabilities.includes(definition.key)) capabilities.push(definition.key); pages.add(page); } catch { /* Only effective permissions are exposed. */ }
  }
  return result({ name: user.name, role: user.role, capabilities, pages: [...pages] });

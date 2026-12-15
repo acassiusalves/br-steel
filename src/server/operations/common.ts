@@ -3,6 +3,7 @@ import { FieldPath } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { canAccessPage, requireCapability } from '@/server/access/policy';
 import { mcpCapabilities } from '@/lib/mcp-capabilities';
+import { mcpWriteEnabled } from '@/server/mcp/write-access';
 import type { AccessContext, Capability } from '@/server/access/types';
 import type { OperationResult, OperationSource } from '@/types/operations';
 export class OperationError extends Error {
@@ -14,7 +15,10 @@ export const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value =
 export const dateRangeSchema = z.object({ from: dateSchema, to: dateSchema }).refine(v => v.from <= v.to, 'O início deve ser anterior ao fim.');
 export function requireOperation(context: AccessContext, capability: Capability, page?: string) {
   const definition = mcpCapabilities.find(item => item.key === capability);
-  if (context.actor.source === 'mcp' && definition?.write && process.env.MCP_WRITES_ENABLED !== 'true') throw new OperationError('WRITE_DISABLED', 'Escrita MCP desabilitada.', 403);
+  if (context.actor.source === 'mcp' && definition?.write) {
+    if (!mcpWriteEnabled(capability)) throw new OperationError('WRITE_DISABLED', 'Escrita MCP indisponível para esta operação.', 403);
+    if (capability === 'promocoes:write') requireOperation(context, 'promocoes:read', page);
+  }
   const pages = page ? [page] : definition?.pages ?? [];
   for (const candidate of pages) {
     try { requireCapability(context, capability, candidate); return; } catch { /* Try another valid entry point. */ }
