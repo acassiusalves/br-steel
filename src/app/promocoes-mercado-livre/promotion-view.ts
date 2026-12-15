@@ -3,7 +3,6 @@ import { campaignKey, normalizeSearch } from './promotion-display';
 
 export type OfferRow = { campaign: Campaign; item: Opportunity; rank: ReturnType<typeof rankOpportunity> };
 export type OfferGroup = { itemId: string; rows: OfferRow[]; unitCost?: number };
-export type View = 'quick' | 'campaigns' | 'coupons';
 export const sortLabels = {
   priority: 'Prioridade de revisão', deadline: 'Prazo mais próximo', meli: 'Maior aporte do Mercado Livre',
   discount: 'Maior desconto', stock: 'Maior estoque', margin: 'Maior margem estimada',
@@ -22,7 +21,6 @@ export const freshFilters: Filters = {
   campaign: '', type: '', status: '', listing: '', sort: 'priority', task: '', priority: false, subsidy: false, query: '',
 };
 
-export const isCoupon = (campaign: Campaign) => campaign.type === 'SELLER_COUPON_CAMPAIGN';
 export const hasSubsidy = (row: OfferRow) => (row.item.meliPercentage ?? 0) > 0;
 export const isParticipating = (row: OfferRow) => ['pending', 'programmed', 'started', 'active'].includes(row.item.status);
 

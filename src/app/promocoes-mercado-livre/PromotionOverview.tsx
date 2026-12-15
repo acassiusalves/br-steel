@@ -26,7 +26,7 @@ export function Summary({ groups, partial }: { groups: OfferGroup[]; partial: bo
     ['Com custo informado', groups.filter(group => group.unitCost != null).length],
   ] as const;
   return <section className={styles.summary} aria-label="Resumo das promoções">
-    <div><h2>Suas promoções</h2><small>{partial ? 'Resultados parciais' : 'Resultados dos filtros'}</small></div>
+    <div><h2>Resumo</h2><small>{partial ? 'Resultados parciais' : 'Resultados dos filtros'}</small></div>
     {metrics.map(([name, value]) => <div key={name}><span>{name}</span><strong>{count(value)}</strong></div>)}
   </section>;
 }
@@ -35,7 +35,7 @@ export function Recommendations({ groups, selected, choose, now }: {
   groups: OfferGroup[]; selected: Task | ''; choose: (value: Task | '') => void; now: number;
 }) {
   return <section className={styles.panel}>
-    <h2>Tarefas e recomendações</h2>
+    <h2>Revisar anúncios</h2>
     <div className={styles.tasks}>
       {tasks.map(task => {
         const amount = groups.filter(group => group.rows.some(row => matchesTask(task, row, group, now))).length;
@@ -111,17 +111,16 @@ export function PromotionCalendar({ campaigns, selected, choose, now }: Campaign
   </section>;
 }
 
-export function CampaignList({ campaigns, selected, choose, groups, coupons }: CampaignProps & { groups: OfferGroup[]; coupons: boolean }) {
+export function CampaignList({ campaigns, selected, choose, groups }: CampaignProps & { groups: OfferGroup[] }) {
   const counts = new Map<string, number>();
   for (const group of groups) {
     for (const key of new Set(group.rows.map(row => campaignKey(row.campaign)))) counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return <section className={styles.panel}>
     <div className={styles.heading}>
-      <h2>{coupons ? 'Cupons' : 'Promoções'} ({count(campaigns.length)})</h2>
+      <h2>Campanhas ({count(campaigns.length)})</h2>
       {selected && <button className={styles.link} onClick={() => choose('')}>Mostrar todas</button>}
     </div>
-    {!campaigns.length && <p className="text-sm">O Mercado Livre não retornou {coupons ? 'cupons' : 'promoções'} para esta conta.</p>}
     <div className={styles.campaigns}>
       {campaigns.map(campaign => {
         const key = campaignKey(campaign);
@@ -130,7 +129,7 @@ export function CampaignList({ campaigns, selected, choose, groups, coupons }: C
           <small>{campaign.start && campaign.end ? dateTime(campaign.start).split(',')[0] + ' a ' + dateTime(campaign.end).split(',')[0] : 'Datas por anúncio'}
             {key === selected && <Check size={16} />}</small>
           <strong>{campaign.name === campaign.type ? promotionTypeLabel(campaign.type) : campaign.name}</strong>
-          <span>{statusLabel(campaign.status)}{amount ? ' · ' + count(amount) + (amount === 1 ? ' anúncio' : ' anúncios') : ''}</span>
+          <span>{campaign.type === 'SELLER_COUPON_CAMPAIGN' && campaign.name !== campaign.type && 'Cupom · '}{statusLabel(campaign.status)}{amount ? ' · ' + count(amount) + (amount === 1 ? ' anúncio' : ' anúncios') : ''}</span>
           {campaign.deadline && <span>Adesão até {dateTime(campaign.deadline)}</span>}
         </button>;
       })}

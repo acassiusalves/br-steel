@@ -1,13 +1,11 @@
 'use client';
 
-import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Building2, ChevronRight, RefreshCw, Store } from 'lucide-react';
+import { Building2, ChevronRight, RefreshCw, Store } from 'lucide-react';
 import DashboardLayout from '@/components/dashboard-layout';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useAuth } from '@/contexts/AuthContext';
 import { rankOpportunity, type PromotionAccount, type PromotionsResult } from '@/lib/ml-promotions';
-import { canAccessPage } from '@/server/access/policy';
 import PromotionPreviewDialog from './PromotionPreviewDialog';
 import { PromotionStatusLookup } from './PromotionStatus';
 import { CampaignList, PromotionCalendar, Recommendations, Summary } from './PromotionOverview';
@@ -15,11 +13,11 @@ import { CostDialog, PromotionFilters } from './PromotionFilters';
 import ListingOffers from './ListingOffers';
 import SupplyOpportunities, { defaultSupplyCriteria, type SupplyCriteria } from './SupplyOpportunities';
 import { campaignKey, count, errorText, requestPromotion } from './promotion-display';
-import { freshFilters, groupRows, isCoupon, selectGroups, type Filters, type OfferRow, type View } from './promotion-view';
+import { freshFilters, groupRows, selectGroups, type Filters, type OfferRow } from './promotion-view';
 import { usePromotionFeed } from './usePromotionFeed';
 import styles from './central.module.css';
 
-const views = { quick: 'Visualização rápida', opportunities: 'Oportunidades', campaigns: 'Promoções', coupons: 'Cupons' } as const;
+const views = { quick: 'Visão geral', opportunities: 'Oportunidades', campaigns: 'Campanhas' } as const;
 type CentralView = keyof typeof views;
 const allAccounts = ':all';
 const noAccounts: PromotionAccount[] = [];
@@ -28,16 +26,15 @@ type Accounts = Extract<PromotionsResult, { action: 'accounts' }>;
 type OpportunitySelection = { search: string; groupKey: string };
 
 export default function PromotionsClient() {
-  const { isAuthenticated, user, permissions, inactivePages } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   return (
     <DashboardLayout>
-      {isAuthenticated && user && <PromotionAccounts key={user.id}
-        showListings={canAccessPage(user, { permissions, inactivePages }, '/anuncios-mercado-livre')} />}
+      {isAuthenticated && user && <PromotionAccounts key={user.id} />}
     </DashboardLayout>
   );
 }
 
-function PromotionAccounts({ showListings }: { showListings: boolean }) {
+function PromotionAccounts() {
   const [accounts, setAccounts] = useState<Accounts | null>(null);
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
@@ -56,17 +53,19 @@ function PromotionAccounts({ showListings }: { showListings: boolean }) {
   }, [revision]);
 
   useEffect(() => {
-    if (focusView.current) document.getElementById('promotion-view-' + view)?.focus();
+    if (focusView.current) document.getElementById(selected ? 'promotion-view-' + view : 'choose-account')?.focus();
     focusView.current = false;
-  }, [view]);
+  }, [view, selected]);
 
   const connected = useMemo(() => accounts?.accounts.filter(entry => entry.connected) ?? noAccounts, [accounts]);
   const account = connected.find(entry => entry.accountId === selected);
   const opportunities = view === 'opportunities';
   const aggregate = selected === allAccounts;
+  const canCompareAccounts = accounts?.canAnalyze && connected.length > 1;
   const scope = useMemo(() => aggregate ? connected : account ? [account] : noAccounts, [aggregate, account, connected]);
 
   function selectAccount(value: string, selection?: OpportunitySelection) {
+    if (!selected) focusView.current = true;
     setSelected(value);
     setOpportunitySelection(selection);
     if (value === allAccounts) setView('opportunities');
@@ -81,52 +80,40 @@ function PromotionAccounts({ showListings }: { showListings: boolean }) {
   }
 
   const tabs = <div role="group" aria-label="Visualização" className={styles.segment}>
-    {(Object.keys(views) as CentralView[]).map(key => <button key={key} id={'promotion-view-' + key} aria-pressed={view === key}
-      onClick={() => selectView(key)}>{views[key]}</button>)}
+    {(Object.keys(views) as CentralView[]).filter(key => key !== 'opportunities' || accounts?.canAnalyze)
+      .map(key => <button key={key} id={'promotion-view-' + key} aria-pressed={view === key}
+        onClick={() => selectView(key)}>{views[key]}</button>)}
   </div>;
 
   return <div className={styles.central}>
-    <header>
-      <div className={styles.width}>
-        <div className={styles.top}>
-          <h1>Anúncios</h1>
-          {connected.length > 0 && <Select value={selected} onValueChange={id => selectAccount(id)}>
-            <SelectTrigger id="promotion-account" className="h-9 w-full min-w-0 gap-2 rounded-md bg-card sm:w-64 [&>span]:truncate" aria-label="Conta Mercado Livre">
-              <Store size={16} className="shrink-0" aria-hidden="true" /><SelectValue placeholder="Escolha a conta" />
-            </SelectTrigger>
-            <SelectContent>
-              {accounts?.canAnalyze && <SelectItem value={allAccounts}>Todas as contas</SelectItem>}
-              {accounts?.accounts.map(entry => (
-                <SelectItem key={entry.accountId} value={entry.accountId} disabled={!entry.connected}>
-                  {entry.name}{entry.connected ? '' : ' (desconectada)'}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>}
-        </div>
-        <nav aria-label="Anúncios do Mercado Livre">
-          {showListings && <Link href="/anuncios-mercado-livre">Gestão de anúncios</Link>}
-          <span aria-current="page">Central de promoções</span>
-        </nav>
-      </div>
-    </header>
     <div className={styles.width}>
+      <header className={styles.top}>
+        <h1>Central de promoções</h1>
+        {selected && <Select value={selected} onValueChange={id => selectAccount(id)}>
+          <SelectTrigger id="promotion-account" className="h-9 w-full min-w-0 gap-2 rounded-md bg-card sm:w-64 [&>span]:truncate" aria-label="Conta Mercado Livre">
+            <Store size={16} className="shrink-0" aria-hidden="true" /><SelectValue placeholder="Escolha a conta" />
+          </SelectTrigger>
+          <SelectContent>
+            {canCompareAccounts && <SelectItem value={allAccounts}>Todas as contas</SelectItem>}
+            {accounts?.accounts.map(entry => (
+              <SelectItem key={entry.accountId} value={entry.accountId} disabled={!entry.connected}>
+                {entry.name}{entry.connected ? '' : ' (desconectada)'}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>}
+      </header>
       {error ? <div className={styles.notice} role="alert">{error}
         <button className={styles.link} onClick={() => { setError(''); setRevision(n => n + 1); }}>Tentar novamente</button></div>
         : !accounts ? <Loading label="Consultando contas conectadas…" />
         : <>
-          {connected.length > 0 && (opportunities || !account) && <div className={styles.toolbar}>
-            {tabs}
-            {opportunities && <div className={styles.actions}><span>Somente consulta e simulação</span></div>}
-          </div>}
-          {opportunities && !accounts.canAnalyze ? <div className={styles.notice} role="status">Seu acesso não inclui a análise de oportunidades por produto.</div>
-            : scope.length === 0 ? <section className={styles.accounts}>
-              <h2>{connected.length ? 'Escolha uma conta do Mercado Livre' : 'Nenhuma conta conectada'}</h2>
-              <p>{!connected.length ? 'Conecte uma conta do Mercado Livre para consultar promoções.'
-                : opportunities ? 'Selecione uma loja ou compare as oportunidades de todas as contas.'
-                  : 'Consulte as campanhas e compare as ofertas de uma loja por vez.'}</p>
-              {opportunities && accounts.canAnalyze && connected.length > 0 && <button onClick={() => selectAccount(allAccounts)}>
-                <Building2 size={20} aria-hidden="true" /><span>Todas as contas</span><ChevronRight size={18} aria-hidden="true" />
+          {opportunities && selected && <div className={styles.toolbar}>{tabs}</div>}
+          {scope.length === 0
+            ? <section className={styles.accounts}>
+              <h2 id="choose-account" tabIndex={-1}>{connected.length ? 'Escolha uma conta do Mercado Livre' : 'Nenhuma conta conectada'}</h2>
+              {!connected.length && <p>Conecte uma conta do Mercado Livre para consultar promoções.</p>}
+              {canCompareAccounts && <button onClick={() => selectAccount(allAccounts)}>
+                <Building2 size={20} aria-hidden="true" /><span>Todas as contas<small>Comparar oportunidades por produto</small></span><ChevronRight size={18} aria-hidden="true" />
               </button>}
               {accounts.accounts.map(entry => <button key={entry.accountId} disabled={!entry.connected} onClick={() => selectAccount(entry.accountId)}>
                 <Store size={20} aria-hidden="true" /><span>{entry.name}<small>{entry.connected ? 'Conta ' + entry.accountId : 'Desconectada'}</small></span>
@@ -164,7 +151,7 @@ function AccountCentral({ accounts, account, view, canReadProduction, initialSel
 }
 
 function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, costs, setCosts }: {
-  account: PromotionAccount; view: View; tabs: ReactNode; canWrite: boolean; canCheckStatus: boolean;
+  account: PromotionAccount; view: Exclude<CentralView, 'opportunities'>; tabs: ReactNode; canWrite: boolean; canCheckStatus: boolean;
   costs: Record<string, number>; setCosts: (costs: Record<string, number>) => void;
 }) {
   const feed = usePromotionFeed(account.accountId);
@@ -186,8 +173,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
     return () => clearInterval(timer);
   }, []);
 
-  const campaigns = useMemo(() => feed.campaigns.filter(c =>
-    view === 'quick' || isCoupon(c) === (view === 'coupons')), [feed.campaigns, view]);
+  const campaigns = feed.campaigns;
   const rows = useMemo(() => campaigns.flatMap(campaign =>
     (feed.pages[campaignKey(campaign)]?.items ?? []).map(item => ({ campaign, item, rank: rankOpportunity(item, campaign, now) }))),
   [campaigns, feed.pages, now]);
@@ -212,15 +198,9 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
   const label = 'Promoções de ' + account.name;
   const toolbar = <div className={styles.toolbar}>
     {tabs}
-    <div className={styles.actions}>
-      {!canWrite && <span>Somente consulta e simulação</span>}
-      <button className={styles.link} onClick={feed.refresh} disabled={feed.loadingItems || feed.loadingCampaigns}>
-        <RefreshCw size={15} className={feed.loadingItems ? 'animate-spin motion-reduce:animate-none' : ''} />Atualizar
-      </button>
-      <a href="https://vendedores.mercadolivre.com.br/anuncios/lista/promos" target="_blank" rel="noopener noreferrer">
-        Abrir no Mercado Livre <ArrowUpRight size={16} />
-      </a>
-    </div>
+    <button className={styles.link} onClick={feed.refresh} disabled={feed.loadingItems || feed.loadingCampaigns}>
+      <RefreshCw size={15} aria-hidden="true" className={feed.loadingItems || feed.loadingCampaigns ? 'animate-spin motion-reduce:animate-none' : ''} />Atualizar
+    </button>
   </div>;
 
   if (feed.loadingCampaigns || feed.error) return <section aria-label={label}>
@@ -233,14 +213,15 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
     {toolbar}
     {feed.partial && <div className={styles.notice} role="alert">O Mercado Livre retornou uma lista parcial de campanhas.
       <button className={styles.link} disabled={feed.loadingItems} onClick={feed.refresh}>Consultar de novo</button></div>}
-    {view === 'quick' ? <>
+    {campaigns.length === 0 && <p className={styles.empty}>Nenhuma campanha recebida nesta conta.</p>}
+    {campaigns.length > 0 && (view === 'quick' ? <>
       <Summary groups={results} partial={partial} />
       <div className={styles.overview}>
         <Recommendations groups={groups} now={now} selected={filters.task}
           choose={task => update({ ...freshFilters, task, sort: filters.sort })} />
         <PromotionCalendar campaigns={campaigns} now={now} selected={filters.campaign} choose={choose} />
       </div>
-    </> : <CampaignList campaigns={campaigns} groups={groups} selected={filters.campaign} choose={choose} coupons={view === 'coupons'} />}
+    </> : <CampaignList campaigns={campaigns} groups={groups} selected={filters.campaign} choose={choose} />)}
 
     {campaigns.length > 0 && <>
       <PromotionFilters campaigns={campaigns} filters={filters} update={update} groups={groups} total={results.length} partial={partial} />
@@ -268,7 +249,6 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
         {pending.length > 0 && results.length > batch && more}
       </div>
     </>}
-    {view === 'quick' && campaigns.length === 0 && <p className={styles.empty}>Nenhuma campanha recebida nesta conta.</p>}
     {costGroup && <CostDialog group={costGroup} close={() => setEditing('')} save={amount => {
       const next = { ...costs };
       if (amount === undefined) delete next[costGroup.itemId];

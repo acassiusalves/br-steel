@@ -35,7 +35,7 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
       <div className={styles.search}>
         <Search size={17} aria-hidden />
         <input id="promotion-search" type="search" aria-label="Buscar por título, SKU ou número do anúncio"
-          placeholder="Busque por título, SKU ou #" value={filters.query} onChange={e => update({ query: e.target.value })} />
+          placeholder="Título, SKU ou nº do anúncio" value={filters.query} onChange={e => update({ query: e.target.value })} />
       </div>
       <Dialog open={open} onOpenChange={value => { if (value) setDraft(filters); setOpen(value); }}>
         <DialogTrigger className={styles.filterButton}><SlidersHorizontal size={17} /> Filtrar e ordenar</DialogTrigger>
@@ -80,15 +80,15 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
       </Dialog>
     </div>
     <div className={styles.chips}>
-      <select aria-label="Ver status das ofertas" data-active={!!filters.status} value={filters.status} onChange={e => update({ status: e.target.value })}>
-        <option value="">Ver status ({statuses.length})</option>
+      {(statuses.length > 1 || filters.status) && <select aria-label="Status das ofertas" data-active={!!filters.status} value={filters.status} onChange={e => update({ status: e.target.value })}>
+        <option value="">Todos os status</option>
         {statuses.map(status => <option key={status} value={status}>{labelFor(status)}</option>)}
-      </select>
+      </select>}
       <button aria-pressed={filters.subsidy} onClick={() => update({ subsidy: !filters.subsidy })}>Com aporte do ML</button>
       {extra.map(({ label, clear }, i) => <button aria-label={'Remover filtro ' + label} key={i} onClick={() => update(clear)}>{label}<X size={14} /></button>)}
       {Object.keys(freshFilters).some(key => filters[key as keyof Filters] !== freshFilters[key as keyof Filters]) &&
         <button className={styles.link} onClick={() => update(freshFilters)}>Limpar filtros</button>}
-      <label>Somente oportunidades <Switch checked={filters.priority} onCheckedChange={value => update({ priority: value })}
+      <label>Só ofertas prioritárias <Switch checked={filters.priority} onCheckedChange={value => update({ priority: value })}
         className="data-[state=checked]:bg-[#2468da] data-[state=unchecked]:bg-neutral-300" /></label>
     </div>
   </div>;
