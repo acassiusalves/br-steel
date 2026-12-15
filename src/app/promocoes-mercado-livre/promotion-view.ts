@@ -1,4 +1,5 @@
 import { mlTime, pricing, rankOpportunity, type Campaign, type Opportunity } from '@/lib/ml-promotions';
+import { promotionEconomics } from '@/lib/promotion-payout';
 import { campaignKey, normalizeSearch } from './promotion-display';
 
 export type OfferRow = { campaign: Campaign; item: Opportunity; rank: ReturnType<typeof rankOpportunity> };
@@ -59,7 +60,7 @@ function orderValue(sort: Sort, row: OfferRow, unitCost?: number) {
     case 'meli': return row.item.meliPercentage ?? -Infinity;
     case 'discount': return pricing(row.item).discount ?? -Infinity;
     case 'stock': return row.item.stock ?? -Infinity;
-    case 'margin': return pricing(row.item, undefined, unitCost).margin ?? -Infinity;
+    case 'margin': return promotionEconomics(row.item, unitCost ?? row.item.blingProductCost).margin ?? -Infinity;
   }
 }
 

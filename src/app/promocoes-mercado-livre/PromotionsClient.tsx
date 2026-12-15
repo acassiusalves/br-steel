@@ -14,6 +14,7 @@ import ListingOffers from './ListingOffers';
 import SupplyOpportunities, { defaultSupplyCriteria, type SupplyCriteria } from './SupplyOpportunities';
 import { campaignKey, count, errorText, requestPromotion } from './promotion-display';
 import { freshFilters, groupRows, selectGroups, type Filters } from './promotion-view';
+import { usePromotionPayouts } from './usePromotionPayouts';
 import { usePromotionFeed } from './usePromotionFeed';
 import { useOfferJoin, type OfferDetails } from './useOfferJoin';
 import styles from './central.module.css';
@@ -180,7 +181,15 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
     (feed.pages[campaignKey(campaign)]?.items ?? []).map(item => ({ campaign, item, rank: rankOpportunity(item, campaign, now) }))),
   [campaigns, feed.pages, now]);
   const groups = useMemo(() => groupRows(rows, costs), [rows, costs]);
-  const results = useMemo(() => selectGroups(groups, filters, now), [groups, filters, now]);
+  const filtered = useMemo(() => selectGroups(groups, filters, now), [groups, filters, now]);
+  const sortByMargin = filters.sort === 'margin';
+  const targets = sortByMargin ? filtered : filtered.slice(0, visible);
+  const { quotedItem, loading: quoting } = usePromotionPayouts(account.accountId,
+    targets.flatMap(group => group.rows), feed.revision);
+  const quoted = targets.map(group => ({
+    ...group, rows: group.rows.map(row => ({ ...row, item: quotedItem(row) })),
+  }));
+  const results = sortByMargin ? selectGroups(quoted, filters, now) : [...quoted, ...filtered.slice(visible)];
   const costGroup = editing && results.find(g => g.itemId === editing);
   const selected = campaigns.filter(c => (!filters.type || filters.type === c.type) && (!filters.campaign || filters.campaign === campaignKey(c)));
   const failed = selected.filter(c => feed.pages[campaignKey(c)]?.error);
@@ -250,6 +259,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
           <strong>{Array.from(names).join(', ')}</strong> · {text}
         </li>)}
       </ul>}
+      {sortByMargin && quoting && <p className={styles.progress} role="status">Calculando as margens para ordenar os anúncios…</p>}
       {results.length ? <ListingOffers groups={results.slice(0, visible)} comparing={filters.task === 'compare'} canWrite={canWrite} direct={direct} onCost={g => setEditing(g.itemId)}
         onView={(row, button) => setActive({ row, button })} />
         : feed.loadingItems ? <Loading label="Buscando anúncios…" /> : <div className={styles.empty}>

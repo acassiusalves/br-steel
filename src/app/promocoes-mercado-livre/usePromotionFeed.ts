@@ -65,7 +65,7 @@ export function usePromotionFeed(accountId: string) {
     void loadPageRound(snapshot, accountId, controller.current.signal, running, setLoadingItems, setSnapshot, campaigns, retry);
   }
 
-  return { ...snapshot, loadingCampaigns, loadingItems, loadMore, refresh: () => setRevision((value) => value + 1) };
+  return { ...snapshot, revision, loadingCampaigns, loadingItems, loadMore, refresh: () => setRevision((value) => value + 1) };
 }
 
 async function loadPageRound(

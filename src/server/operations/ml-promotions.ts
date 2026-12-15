@@ -6,11 +6,13 @@ import {
   PROMOTIONS_PAGE, promotionsSchema, promotionsSchemas,
   type PreviewInput, type PromotionPreview, type PromotionsInput, type PromotionsResult,
 } from '@/lib/ml-promotions';
+import { canQuotePayout } from '@/lib/promotion-payout';
+import { quotePromotionPayout } from '@/server/integrations/ml-promotion-payout';
 import { signServerPayload } from '@/lib/server-signature';
 import type { AccessContext } from '@/server/access/types';
 import {
   changeCampaignOffer, corroborateRemoval, enrichCampaignOffers, findCampaignOffers, isRemovalState, listCampaignOffers, listCampaigns,
-  requireCampaign, requirePromotionListing, verifyLightningTarget, type CampaignOffer,
+  listingForQuote, requireCampaign, requirePromotionListing, verifyLightningTarget, type CampaignOffer,
 } from '@/server/integrations/ml-promotions';
 import {
   asRecord, asString, listPromotionAccounts, openPromotionSeller, PromotionProviderError, type PromotionSeller,
@@ -78,7 +80,7 @@ function confirmationText(value: Pick<PreviewToken, 'input' | 'reference'>) {
   return `CONFIRMAR ${operation} ${value.input.itemId} ${value.reference.slice(0, 8)}`;
 }
 
-async function inspectOffer(seller: PromotionSeller, input: PreviewInput) {
+async function inspectOffer(seller: PromotionSeller, input: PreviewInput, quote: boolean) {
   const [campaign, listing] = await Promise.all([
     requireCampaign(seller, input), requirePromotionListing(seller, input.itemId),
   ]);
@@ -90,15 +92,19 @@ async function inspectOffer(seller: PromotionSeller, input: PreviewInput) {
   const item = exposeOffer(campaign, offer, offers);
   const finalPrice = validateIntent(campaign, offer, item, input);
   if (input.type === 'LIGHTNING') await verifyLightningTarget(seller, input, offer);
+  const terms = offerFingerprint(campaign, offer);
+  if (quote && finalPrice !== null) {
+    item.payout = canQuotePayout(item, campaign) ? await quotePromotionPayout(seller, listing, finalPrice) : null;
+  }
   return {
     campaign, listing, offers, offer, item, finalPrice,
-    fingerprint: offerFingerprint(campaign, offer),
+    fingerprint: item.payout === undefined ? terms : JSON.stringify([terms, item.payout]),
   };
 }
 
 async function preview(context: AccessContext, input: PreviewInput): Promise<PromotionPreview> {
   const seller = await openPromotionSeller(input.accountId);
-  const { campaign, item, finalPrice, fingerprint } = await inspectOffer(seller, input);
+  const { campaign, item, finalPrice, fingerprint } = await inspectOffer(seller, input, context.actor.source === 'web');
   const expires = Date.now() + ttl;
   const details: PreviewToken = { reference: randomUUID(), actor: actorKey(context), sellerId: seller.sellerId, expires, fingerprint, input };
   const enabled = !input.simulationOnly && canWrite(context);
@@ -172,7 +178,7 @@ async function confirm(context: AccessContext, token: string, confirmation: stri
 
   let dispatch: PromotionDispatch;
   try {
-    const current = await inspectOffer(seller, input);
+    const current = await inspectOffer(seller, input, context.actor.source === 'web');
     if (current.fingerprint !== details.fingerprint || details.expires <= Date.now()) {
       throw new OperationError('ML_OFFER_CHANGED', 'A oferta mudou ou a prévia expirou. Gere uma nova prévia.', 409);
     }
@@ -328,6 +334,16 @@ export async function mlPromotions(context: AccessContext, raw: PromotionsInput)
         action: 'accounts', accounts: await listPromotionAccounts(), canWrite: enabled, ...supplyAccess(context),
         canCheckStatus: context.actor.role === 'Administrador' && (context.actor.source === 'web' || enabled),
       };
+    }
+    if (input.action === 'quotes') {
+      if (context.actor.source !== 'web') throw new OperationError('FORBIDDEN', 'Consulta disponível na Central de promoções.', 403);
+      const seller = await openPromotionSeller(input.accountId);
+      // Não aceitar categoria, tipo de anúncio ou logística informados pelo navegador.
+      const quotes = await Promise.all(input.items.map(async ({ itemId, price }) => {
+        const listing = await listingForQuote(seller, itemId).catch(() => null);
+        return listing ? quotePromotionPayout(seller, listing, price) : null;
+      }));
+      return { action: 'quotes', quotes };
     }
     if (input.action === 'compare') return await compareOffers(context, input);
     if (input.action === 'preview') return await preview(context, input);

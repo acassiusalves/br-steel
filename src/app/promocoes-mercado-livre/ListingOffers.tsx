@@ -4,7 +4,8 @@ import { useId, useState } from 'react';
 import Image from 'next/image';
 import { ChevronDown, ChevronUp, ImageOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { pricing, promotionTypeLabel, type Opportunity } from '@/lib/ml-promotions';
+import { promotionEconomics } from '@/lib/promotion-payout';
+import { promotionTypeLabel, type Opportunity } from '@/lib/ml-promotions';
 import { cn } from '@/lib/utils';
 import { campaignKey, count, dateTime, itemKey, money, percent, statusLabel } from './promotion-display';
 import { offerKey, suggestedJoin, type useOfferJoin } from './useOfferJoin';
@@ -15,7 +16,7 @@ const columns = [
   { name: 'Promoção', width: 'w-[18%]' },
   { name: 'Desconto', width: 'w-[12%]' },
   { name: 'Preço da oferta', width: 'w-[12%]' },
-  { name: 'Custo e margem', width: 'w-[13%]' },
+  { name: 'Custo unitário', width: 'w-[13%]' },
   { name: 'Ações', width: 'w-[20%]' },
 ];
 
@@ -150,7 +151,7 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, direct, onCost
   const { campaign, item, rank } = row;
   const productOnly = unitCost === undefined && item.blingProductCost !== undefined;
   const costAction = unitCost ? 'Editar custo' : productOnly ? 'Completar custo' : 'Informar custo';
-  const values = pricing(item, undefined, unitCost ?? item.blingProductCost);
+  const values = promotionEconomics(item, unitCost ?? item.blingProductCost);
   const discountAmount = values.price !== null && item.originalPrice !== null
     ? (Math.round(item.originalPrice * 100) - Math.round(values.price * 100)) / 100 : null;
   const start = item.start ?? campaign.start;
@@ -164,7 +165,7 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, direct, onCost
   const action = item.actions.length === 0 ? 'Ver condições' : 'Ver detalhes';
   const secondaryText = preferred ? 'text-[#385378] dark:text-blue-200' : 'text-slate-600 dark:text-slate-300';
   const cellStyle = cn(tableCell, preferred ? preferredCell : 'xl:border-t xl:border-slate-200 dark:xl:border-slate-700');
-  const issue = values.contribution != null && values.contribution <= 0 ? 'O preço não cobre o custo.'
+  const issue = values.contribution != null && values.contribution <= 0 ? 'O repasse não supera o custo.'
     : item.blockedReason ?? (rank.score === 0 && item.status === 'candidate' ? rank.reasons[0] : null);
 
   return (
@@ -193,19 +194,22 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, direct, onCost
         <p className={mobileCaption}>Preço da oferta</p>
         <p className="text-[14px] font-semibold leading-snug tabular-nums">{money(values.price)}</p>
         {values.price !== null && <p className={cn('mt-0.5 text-xs', secondaryText)}>{priceLabel}</p>}
+        {values.price !== null && <div className={cn('mt-2 text-xs', secondaryText)}>
+          {values.receivable !== null ? <>
+            <p>A receber (est.)</p>
+            <p className="text-sm font-semibold tabular-nums">{money(values.receivable)}</p>
+          </> : item.payout === undefined ? 'Calculando repasse…' : 'Repasse indisponível'}
+        </div>}
         {item.boosted && <p className={cn('mt-1 text-xs', secondaryText)}>
           {item.boostedPrice ? 'Com desconto extra do ML para o comprador ' + money(item.boostedPrice) : 'Desconto extra do ML para o comprador'}
         </p>}
       </td>
       <td className={cn(cellStyle, 'col-span-2')}>
-        <p className={mobileCaption}>Custo e margem</p>
-        {productOnly ? <>
-          <p className="font-semibold tabular-nums">{money(item.blingProductCost!)} · Bling</p>
-          {values.margin !== null && <p className={cn('mt-0.5 text-xs tabular-nums', secondaryText)}>{percent(values.margin)} antes das despesas</p>}
-        </> : <>
-          <p className={cn('font-semibold tabular-nums', values.margin !== null && values.margin < 0 && 'text-red-700 dark:text-red-300')}>{percent(values.margin)}</p>
-          {unitCost !== undefined && <p className={cn('mt-0.5 text-xs tabular-nums', secondaryText)}>Custo total {money(unitCost)}</p>}
-        </>}
+        <p className={mobileCaption}>Custo unitário</p>
+        <p className="font-semibold tabular-nums">{money(unitCost ?? item.blingProductCost ?? null)}</p>
+        {(productOnly || unitCost !== undefined) && <p className={cn('mt-0.5 text-xs', secondaryText)}>
+          {productOnly ? 'Bling' : 'Informado'}
+        </p>}
         {onCost && <button type="button" onClick={onCost} disabled={!!direct.busy} className={cn(textAction, '-ml-1.5 mt-0.5')} aria-label={`${costAction} de #${item.itemId}`}>
           {costAction}
         </button>}
@@ -213,8 +217,10 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, direct, onCost
       <td className={cn(cellStyle, 'col-span-2', preferred && 'xl:rounded-r-md')}>
         <p className={mobileCaption}>Ações</p>
         {values.contribution !== null && <>
-          <p className={cn('text-sm font-semibold tabular-nums', values.contribution <= 0 && 'text-red-700 dark:text-red-300')}>{money(values.contribution)}</p>
-          <p className={cn('text-xs', secondaryText)}>{productOnly ? 'Saldo antes das despesas' : 'Contribuição por unidade'}</p>
+          <p className={cn('text-sm font-semibold tabular-nums', values.contribution <= 0 && 'text-red-700 dark:text-red-300')}>
+            {money(values.contribution)} · {percent(values.margin)}
+          </p>
+          <p className={cn('text-xs', secondaryText)}>Contribuição estimada</p>
         </>}
         {joinPrice !== null &&
           <Button

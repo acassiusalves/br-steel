@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { promotionEconomics } from '@/lib/promotion-payout';
 import { toast } from '@/hooks/use-toast';
 import {
-  pricing, rankOpportunity, requiresPrice, requiresStock,
+  rankOpportunity, requiresPrice, requiresStock,
   type Campaign, type Opportunity, type PromotionAccount, type PromotionPreview,
 } from '@/lib/ml-promotions';
 import { campaignKey, errorText, itemKey, money, requestPromotion } from './promotion-display';
@@ -25,7 +26,7 @@ export function suggestedJoin(row: OfferRow, total?: number) {
   const { item, campaign } = row;
   if (!item.actions.includes('join') || item.listingStatus !== 'active' || item.boosted ||
       requiresStock(campaign.type) || row.rank.score <= 0) return null;
-  const values = pricing(item, undefined, total ?? item.blingProductCost);
+  const values = promotionEconomics(item, total ?? item.blingProductCost);
   if (values.price === null || values.contribution === null || values.contribution <= 0) return null;
   return values.price;
 }
@@ -39,7 +40,7 @@ function terms({ campaign: c, item: i }: { campaign: Campaign; item: Opportunity
     i.originalPrice, i.price, i.suggestedPrice, i.minPrice, i.maxPrice,
     i.listingType, i.freeShipping, i.meliFromCampaign, i.sellerFromCampaign,
     i.stock, i.minStock, i.maxStock, i.meliPercentage, i.sellerPercentage,
-    i.start, i.end, i.boosted, i.boostedPrice,
+    i.start, i.end, i.boosted, i.boostedPrice, i.payout?.saleFee, i.payout?.shipping,
   ]);
 }
 

@@ -13,6 +13,7 @@ import {
   pricing, promotionTypeLabel, promotionsSchemas, requiresPrice, requiresStock,
   type Campaign, type Opportunity, type PromotionAccount, type PromotionOperation, type PromotionPreview,
 } from '@/lib/ml-promotions';
+import { canQuotePayout, promotionEconomics } from '@/lib/promotion-payout';
 import { PromotionResultAlert, type PromotionStatusResult } from './PromotionStatus';
 import { count, dateTime, errorText, money, operationNames, parseAmount, percent, promotionCost, requestPromotion, statusLabel } from './promotion-display';
 
@@ -85,7 +86,8 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
     (reference === null || proposedPrice < reference) && (item.minPrice === null || proposedPrice >= item.minPrice) &&
     (item.maxPrice === null || proposedPrice <= item.maxPrice));
   const estimatedPrice = operation === 'remove' ? null : preview ? preview.finalPrice : editPrice ? proposedPrice : undefined;
-  const economics = pricing(preview?.item ?? item, estimatedPrice, basis.estimate);
+  const economics = promotionEconomics(preview?.item ?? item, basis.estimate, estimatedPrice);
+  const payout = economics.receivable === null ? null : (preview?.item ?? item).payout;
   const completed = result !== null || uncertain;
   const close = () => { if (!submitting.current) onClose(uncertain || result?.outcome === 'verified' || result?.outcome === 'pending'); };
 
@@ -332,16 +334,24 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
                 <Input id="promotion-cost" inputMode="decimal" placeholder="0,00" value={cost} aria-invalid={!validCost} disabled={busy === 'confirm'} onChange={(event) => { setCost(event.target.value); invalidate(); }} />
               </div>
             </div>
+            <p className="text-xs text-muted-foreground">Informe os custos internos sem tarifa e frete do Mercado Livre. O repasse já desconta esses valores.</p>
             <dl aria-live="polite" className="grid grid-cols-2 gap-3 rounded-md bg-[#eef4ff] p-3 text-sm dark:bg-[#172840] sm:grid-cols-3">
-              <Detail name={basis.productOnly ? 'Custo do produto' : 'Custo total'} value={money(basis.estimate)} />
-              <Detail name={basis.productOnly ? 'Saldo bruto' : 'Contribuição estimada'} value={money(economics.contribution)} />
-              <Detail name={basis.productOnly ? 'Margem bruta' : 'Margem estimada'} value={percent(economics.margin)} />
+              <Detail name="Tarifa do ML" value={money(payout?.saleFee ?? null)} />
+              <Detail name="Frete do vendedor" value={money(payout?.shipping ?? null)} />
+              <Detail name="A receber (est.)" value={money(economics.receivable)} />
+              <Detail name={basis.productOnly ? 'Custo do produto' : 'Custo interno'} value={money(basis.estimate)} />
+              <Detail name="Contribuição por unidade" value={money(economics.contribution)} />
+              <Detail name="Margem de contribuição" value={percent(economics.margin)} />
             </dl>
-            <p className="text-xs text-muted-foreground">{basis.productOnly
-              ? 'Só o produto foi descontado. Inclua frete, tarifa e outras despesas para estimar a margem.'
-              : 'Considere todas as despesas por unidade. A estimativa não inclui repasses ou descontos extras do Mercado Livre.'}</p>
+            <p className="text-xs text-muted-foreground">{payout
+              ? 'Estimativa antes de impostos. A margem é a contribuição dividida pelo preço promocional.'
+              : pendingValidation || busy === 'preview' ? 'Consultando o repasse para este preço…'
+                : !canQuotePayout(displayed, displayedCampaign) ? 'O repasse desta oferta não pôde ser estimado com segurança.'
+                  : !validPrice ? 'Corrija o preço para recalcular o repasse.'
+                    : preview ? 'Cotação incompleta. Confira a tarifa e o frete no Mercado Livre antes de confirmar.'
+                      : 'Gere a prévia para consultar o repasse do Mercado Livre.'}</p>
             {economics.contribution != null && economics.contribution <= 0 &&
-              <p role="status" className="text-sm font-semibold text-red-700 dark:text-red-300">O preço não supera o custo informado. Revise os valores antes de participar.</p>}
+              <p role="status" className="text-sm font-semibold text-red-700 dark:text-red-300">O repasse não supera o custo informado. Revise os valores antes de participar.</p>}
             {!validCost && <p role="alert" className="text-xs text-destructive">Confira o valor e use até duas casas decimais.</p>}
           </section>
         )}

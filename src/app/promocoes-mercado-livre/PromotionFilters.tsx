@@ -4,9 +4,10 @@ import { useState } from 'react';
 import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
-import { pricing, promotionTypeLabel, type Campaign } from '@/lib/ml-promotions';
+import { promotionTypeLabel, type Campaign } from '@/lib/ml-promotions';
 import { campaignKey, count, money, percent, promotionCost, statusLabel } from './promotion-display';
 import { freshFilters, sortLabels, taskLabels, type Filters, type OfferGroup, type Sort } from './promotion-view';
+import { promotionEconomics } from '@/lib/promotion-payout';
 import styles from './central.module.css';
 
 type Props = {
@@ -86,14 +87,14 @@ export function CostDialog({ group, save, close }: { group: OfferGroup; save: (v
       <form onSubmit={e => { e.preventDefault(); if (basis.total !== null) save(basis.total); }}>
         {item.blingProductCost !== undefined && <label>Produto no Bling (R$)<input readOnly value={item.blingProductCost.toFixed(2).replace('.', ',')} /></label>}
         <label>{basis.label}<input value={cost} inputMode="decimal" placeholder="0,00" aria-invalid={!basis.valid} autoComplete="off" onChange={e => setCost(e.target.value)} /></label>
-        <p aria-live="polite">{basis.productOnly ? 'Comparação antes de frete, tarifa e outras despesas. Informe zero se não houver despesas adicionais.'
-          : basis.total !== null ? 'Custo total por unidade de ' + money(basis.total) + ' para todas as propostas deste anúncio.'
-            : 'Considere produto, frete, tarifa e demais despesas por unidade.'}</p>
+        <p aria-live="polite">{basis.productOnly ? 'O custo do Bling já está incluído. Acrescente apenas outras despesas internas por unidade.'
+          : basis.total !== null ? 'Custo interno por unidade de ' + money(basis.total) + ' para todas as propostas deste anúncio.'
+            : 'Informe o custo do produto e outras despesas internas por unidade.'}</p>
         {!basis.valid && <p role="alert">Confira o valor e use até duas casas decimais.</p>}
         <div className={styles.comparison}>
-          <div><strong>Promoção</strong><strong>Preço da oferta</strong><strong>{basis.productOnly ? 'Saldo bruto' : 'Contribuição'}</strong><strong>{basis.productOnly ? 'Margem bruta' : 'Margem'}</strong></div>
+          <div><strong>Promoção</strong><strong>Preço da oferta</strong><strong>Contribuição</strong><strong>Margem</strong></div>
           {group.rows.map(({ campaign, item: offer }) => {
-            const result = pricing(offer, undefined, basis.estimate);
+            const result = promotionEconomics(offer, basis.estimate);
             return <div key={campaignKey(campaign) + ':' + offer.offerId}>
               <span>{campaign.name}{offer.offerId && <small className="block break-all">{offer.offerId}</small>}</span>
               <span>{money(result.price)}</span><span>{money(result.contribution)}</span>
@@ -101,7 +102,7 @@ export function CostDialog({ group, save, close }: { group: OfferGroup; save: (v
             </div>;
           })}
         </div>
-        <p>A estimativa usa o preço da oferta, sem repasses ou descontos extras do ML ao comprador. Nenhuma oferta será alterada.</p>
+        <p>O repasse estimado já desconta tarifa e frete do Mercado Livre. Não os inclua no custo. Os cálculos são antes de impostos.</p>
         <footer>{group.unitCost && <button type="button" className={styles.link} onClick={() => save()}>Remover custo</button>}
           <button type="submit" disabled={basis.total === null} className={styles.primary}>Usar nesta tela</button></footer>
       </form>

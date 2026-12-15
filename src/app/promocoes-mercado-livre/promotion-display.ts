@@ -45,7 +45,7 @@ export function parseAmount(value: string) {
   return /^\d+(?:[,.]\d{1,2})?$/.test(trimmed) ? Number(trimmed.replace(',', '.')) : null;
 }
 
-/** Uma despesa em branco não equivale a uma despesa confirmada de R$ 0. */
+/** Custos internos. A tarifa e o frete são descontados no repasse do ML. */
 export function promotionCost(product: number | undefined, savedTotal: number | undefined, value: string) {
   const addExpenses = product !== undefined && savedTotal === undefined;
   const amount = parseAmount(value);
@@ -54,7 +54,7 @@ export function promotionCost(product: number | undefined, savedTotal: number | 
   const total = cents !== null && cents > 0 && cents <= 9_999_999_900 ? cents / 100 : null;
   const valid = !value.trim() || total !== null;
   return {
-    label: addExpenses ? 'Outras despesas por unidade (R$)' : 'Custo total unitário (R$)',
+    label: addExpenses ? 'Outros custos internos (R$)' : 'Custo interno por unidade (R$)',
     valid, total, estimate: valid ? total ?? product ?? null : null,
     productOnly: valid && total === null && product !== undefined,
   };
