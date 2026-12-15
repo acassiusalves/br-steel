@@ -5,7 +5,7 @@ import { Search, SlidersHorizontal, X } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import { pricing, promotionTypeLabel, type Campaign } from '@/lib/ml-promotions';
-import { campaignKey, count, money, parseAmount, percent, statusLabel } from './promotion-display';
+import { campaignKey, count, money, percent, promotionCost, statusLabel } from './promotion-display';
 import { freshFilters, sortLabels, taskLabels, type Filters, type OfferGroup, type Sort } from './promotion-view';
 import styles from './central.module.css';
 
@@ -72,10 +72,10 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
         <DialogTrigger className={styles.link}>Como comparar as margens</DialogTrigger>
         <DialogContent className={styles.modal}>
           <DialogTitle>Margem estimada por anúncio</DialogTitle>
-          <DialogDescription>Em “Informar custo”, inclua produto, tarifa, frete, impostos e outras despesas por unidade. O valor fica somente nesta tela, até trocar de conta ou sair.</DialogDescription>
+          <DialogDescription>Quando o Bling informa o custo do produto, a porcentagem inicial ainda não desconta frete, tarifa e outras despesas. Use “Completar custo” para incluí-las. Sem referência do Bling, informe o custo total por unidade.</DialogDescription>
           <p>A comparação usa o mesmo custo nas propostas daquele anúncio. Para ajustar uma tarifa ou um frete que muda com o preço, abra a simulação da oferta.</p>
           <p>A contribuição é o preço da oferta menos o custo total. A margem divide a contribuição pelo preço da oferta. O cálculo desconsidera repasses e descontos extras do Mercado Livre ao comprador.</p>
-          <p>A prioridade de revisão considera estoque, parcela do vendedor, aporte e prazo. Para comparar resultados, ordene por maior margem estimada.</p>
+          <p>A ordenação por margem prioriza anúncios com custo total. Os valores informados ficam nesta tela até trocar de conta, recarregar ou sair.</p>
         </DialogContent>
       </Dialog>
     </div>
@@ -96,21 +96,23 @@ export function PromotionFilters({ campaigns, filters, update, groups, total, pa
 
 export function CostDialog({ group, save, close }: { group: OfferGroup; save: (value?: number) => void; close: () => void }) {
   const [cost, setCost] = useState(group.unitCost?.toFixed(2).replace('.', ',') ?? '');
-  const amount = parseAmount(cost);
-  const valid = amount !== null && amount > 0 && amount <= 99_999_999;
   const item = group.rows[0].item;
+  const basis = promotionCost(item.blingProductCost, group.unitCost, cost);
   return <Dialog open onOpenChange={value => { if (!value) close(); }}>
     <DialogContent className={styles.modal}>
       <DialogTitle>Comparar margens</DialogTitle>
       <DialogDescription>{item.title} · {item.itemId}</DialogDescription>
-      <form onSubmit={e => { e.preventDefault(); if (valid) save(amount); }}>
-        <label>Custo total unitário (R$)<input value={cost} inputMode="decimal" placeholder="0,00" autoComplete="off" onChange={e => setCost(e.target.value)} /></label>
-        <p>Inclua produto, frete, tarifa e impostos. O mesmo custo se aplica às propostas visíveis. Ajuste as despesas de cada oferta na simulação.</p>
-        {!!cost && !valid && <p role="alert">Informe um valor positivo com até duas casas decimais.</p>}
+      <form onSubmit={e => { e.preventDefault(); if (basis.total !== null) save(basis.total); }}>
+        {item.blingProductCost !== undefined && <label>Produto no Bling (R$)<input readOnly value={item.blingProductCost.toFixed(2).replace('.', ',')} /></label>}
+        <label>{basis.label}<input value={cost} inputMode="decimal" placeholder="0,00" aria-invalid={!basis.valid} autoComplete="off" onChange={e => setCost(e.target.value)} /></label>
+        <p aria-live="polite">{basis.productOnly ? 'Comparação antes de frete, tarifa e outras despesas. Informe zero se não houver despesas adicionais.'
+          : basis.total !== null ? 'Custo total por unidade de ' + money(basis.total) + ' para todas as propostas deste anúncio.'
+            : 'Considere produto, frete, tarifa e demais despesas por unidade.'}</p>
+        {!basis.valid && <p role="alert">Confira o valor e use até duas casas decimais.</p>}
         <div className={styles.comparison}>
-          <div><strong>Promoção</strong><strong>Preço da oferta</strong><strong>Contribuição</strong><strong>Margem</strong></div>
+          <div><strong>Promoção</strong><strong>Preço da oferta</strong><strong>{basis.productOnly ? 'Saldo bruto' : 'Contribuição'}</strong><strong>{basis.productOnly ? 'Margem bruta' : 'Margem'}</strong></div>
           {group.rows.map(({ campaign, item: offer }) => {
-            const result = pricing(offer, undefined, valid ? amount : null);
+            const result = pricing(offer, undefined, basis.estimate);
             return <div key={campaignKey(campaign) + ':' + offer.offerId}>
               <span>{campaign.name}{offer.offerId && <small className="block break-all">{offer.offerId}</small>}</span>
               <span>{money(result.price)}</span><span>{money(result.contribution)}</span>
@@ -120,7 +122,7 @@ export function CostDialog({ group, save, close }: { group: OfferGroup; save: (v
         </div>
         <p>A estimativa usa o preço da oferta, sem repasses ou descontos extras do ML ao comprador. Nenhuma oferta será alterada.</p>
         <footer>{group.unitCost && <button type="button" className={styles.link} onClick={() => save()}>Remover custo</button>}
-          <button type="submit" disabled={!valid} className={styles.primary}>Usar nesta tela</button></footer>
+          <button type="submit" disabled={basis.total === null} className={styles.primary}>Usar nesta tela</button></footer>
       </form>
     </DialogContent>
   </Dialog>;

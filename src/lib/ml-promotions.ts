@@ -42,6 +42,8 @@ export type Campaign = {
   meliPercentage?: number | null; sellerPercentage?: number | null;
 };
 export type Opportunity = {
+  /** Somente o produto. Não substitui o custo total da oferta. */
+  blingProductCost?: number;
   logistics?: 'local' | 'full' | 'unknown';
   itemId: string; offerId: string | null; title: string; sku: string | null; status: string;
   originalPrice: number | null; price: number | null; suggestedPrice: number | null;

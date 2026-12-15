@@ -1,5 +1,5 @@
 import 'server-only';
-import type { blingGetWithoutRefresh } from '@/server/integrations/bling';
+import { blingGetWithoutRefresh } from '@/server/integrations/bling';
 
 const PRODUCTS = 'https://api.bling.com.br/Api/v3/produtos';
 const MAX_REVALIDATIONS = 24;
@@ -14,7 +14,9 @@ export type CatalogProduct = { blingId: number; minimum: number };
 type Validation = { product: CatalogProduct; issue?: never } | { product?: never; issue: string };
 type CheckedProduct = { validation: Validation; expiresAt: number };
 type CatalogInput = { sku: string; blingId: number | null; minimum?: number };
-type ProductListItem = { id?: unknown; codigo?: string };
+type ProductListItem = {
+  id?: unknown; codigo?: string; tipo?: string; situacao?: string; formato?: string; precoCusto?: unknown;
+};
 type ProductDetail = ProductListItem & {
   tipo?: string; situacao?: string; formato?: string; estoque?: { minimo?: unknown } | null;
   estrutura?: { tipoEstoque?: string; componentes?: unknown[] } | null;
@@ -26,8 +28,8 @@ export function validProductId(value: unknown): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-async function findProductIds(get: typeof blingGetWithoutRefresh, skus: string[]) {
-  const matched = new Map(skus.map(sku => [sku, new Set<number>()]));
+async function findProducts(get: typeof blingGetWithoutRefresh, skus: string[]) {
+  const matched = new Map(skus.map(sku => [sku, new Map<number, ProductListItem | null>()]));
   for (let page = 1; page <= MAX_LIST_PAGES; page++) {
     const query = new URLSearchParams({ criterio: '5', limite: String(PAGE_SIZE), pagina: String(page) });
     for (const sku of skus) query.append('codigos[]', sku);
@@ -39,11 +41,31 @@ async function findProductIds(get: typeof blingGetWithoutRefresh, skus: string[]
       if (!candidates) continue;
       const id = validProductId(item.id);
       if (id === null) throw new Error('Cadastro do Bling sem identificador.');
-      candidates.add(id);
+      candidates.set(id, candidates.has(id) ? null : item);
     }
     if (data.length < PAGE_SIZE) return matched;
   }
   throw new Error('Listagem do Bling sem cobertura para todos os SKUs.');
+}
+
+/** Usa o custo do próprio SKU, inclusive em kits, sem somar ou inferir custos dos componentes. */
+export async function readPromotionProductCosts(skus: string[], get = blingGetWithoutRefresh) {
+  const costs = new Map<string, number>();
+  const unique = [...new Set(skus)];
+  for (let offset = 0; offset < unique.length; offset += MAX_REVALIDATIONS) {
+    const matches = await findProducts(get, unique.slice(offset, offset + MAX_REVALIDATIONS));
+    for (const [sku, candidates] of matches) {
+      if (candidates.size !== 1) continue;
+      const [product] = candidates.values();
+      if (product?.tipo !== 'P' || product.situacao !== 'A' || (product.formato !== 'S' && product.formato !== 'E')) continue;
+      const raw = product.precoCusto;
+      const value = typeof raw === 'string' && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : raw;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 99_999_999) continue;
+      const cents = Math.round(value * 100);
+      if (cents > 0) costs.set(sku, cents / 100);
+    }
+  }
+  return costs;
 }
 
 function validateDetail(detail: ProductDetail | null | undefined, sku: string, id: number): Validation {
@@ -81,13 +103,13 @@ export function createPromotionCatalogReader(get: typeof blingGetWithoutRefresh,
     const pending = input.filter(entry => !cache.has(keyOf(entry)) && !inFlight.has(keyOf(entry)))
       .slice(0, MAX_REVALIDATIONS - inFlight.size);
     // O catálogo local é indexado pelo SKU e não guarda evidência de duplicidades no Bling.
-    const idLookup = pending.length ? findProductIds(limitedGet, pending.map(p => p.sku)).catch(() => null) : Promise.resolve(null);
+    const idLookup = pending.length ? findProducts(limitedGet, pending.map(p => p.sku)).catch(() => null) : Promise.resolve(null);
 
     async function verify({ sku, blingId, minimum }: CatalogInput): Promise<Validation> {
       const candidates = (await idLookup)?.get(sku);
       if (!candidates) return { issue: 'Cadastro do SKU indisponível para conferência no Bling.' };
       if (candidates.size > 1) return { issue: 'Mais de um cadastro usa o código exato deste SKU no Bling.' };
-      const [id] = candidates;
+      const [id] = candidates.keys();
       if (!id || (blingId !== null && blingId !== id)) return { issue: 'SKU exato sem cadastro confirmado no Bling.' };
       if (minimum !== undefined) return { product: { blingId: id, minimum } };
       const { data } = await limitedGet(`${PRODUCTS}/${id}`);

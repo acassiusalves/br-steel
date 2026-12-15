@@ -17,6 +17,7 @@ import {
 } from '@/server/integrations/ml-promotions-client';
 import { OperationError, requireOperation } from './common';
 import { readPromotionSupply } from '@/server/persistence/promotion-supply';
+import { readPromotionProductCosts } from '@/server/persistence/promotion-supply-catalog';
 import { promotionLedger, readPromotionAudit, type PromotionDispatch, type PromotionProviderEvidence } from './ml-promotions-ledger';
 import { exposeOffer, offerFingerprint, participating, selectOffer, validateIntent } from './ml-promotions-rules';
 
@@ -106,7 +107,7 @@ async function preview(context: AccessContext, input: PreviewInput): Promise<Pro
     warnings.push('Ao retirar esta oferta, o anúncio deixa de ser candidato a esta promoção.');
   }
   if (item.boosted) warnings.push('O preço exibido ao comprador pode incluir o desconto adicional aplicado pelo Mercado Livre.');
-  if (input.unitCost !== undefined) warnings.push('A estimativa usa o custo total informado. Inclua nele frete, tarifas e impostos.');
+  if (context.actor.source === 'mcp' && input.unitCost !== undefined) warnings.push('A estimativa usa o custo total informado. Inclua nele frete, tarifas e impostos.');
   return {
     action: 'preview', input, campaign, item, finalPrice, warnings, reference: details.reference,
     expiresAt: new Date(expires).toISOString(), token: enabled ? seal('preview', details) : null,
@@ -157,7 +158,9 @@ async function confirm(context: AccessContext, token: string, confirmation: stri
     throw new OperationError('ML_PREVIEW_INVALID', 'A prévia expirou ou não pertence a este acesso. Gere uma nova.', 409);
   }
   if (confirmation !== confirmationText(details)) {
-    throw new OperationError('ML_CONFIRMATION_MISMATCH', 'Digite a confirmação exatamente como aparece na prévia.', 422);
+    throw new OperationError('ML_CONFIRMATION_MISMATCH', context.actor.source === 'web'
+      ? 'A confirmação não corresponde à oferta. Atualize as condições.'
+      : 'Digite a confirmação exatamente como aparece na prévia.', 422);
   }
 
   const { input, reference, sellerId } = details;
@@ -277,7 +280,6 @@ Promise<Extract<PromotionsResult, {action:'items'}>> {
   if (token && !nextCursor) warnings.push('A referência da próxima página excedeu o limite. Consulta parcial.');
   const total = compare ? activeTotal :
     listingStatus === 'paused' && activeTotal !== null && upstream.total !== null ? activeTotal + upstream.total : null;
-  if (listingStatus === 'paused' && offers.length) warnings.push('Esta página contém anúncios pausados.');
   return {
     action: 'items', campaign, items: offers.map(offer => exposeOffer(campaign, offer, siblings.get(offer.itemId), listingStatus)),
     nextCursor, total, warnings, partial: repeats || capped || incomplete || token !== nextCursor || offers.length !== upstream.rows.length,
@@ -333,7 +335,20 @@ export async function mlPromotions(context: AccessContext, raw: PromotionsInput)
     if (input.action === 'status') return await operationStatus(context, input.reference);
     const seller = await openPromotionSeller(input.accountId);
     if (input.action === 'campaigns') return { action: 'campaigns', ...await listCampaigns(seller) };
-    return await items(seller, input);
+    const page = await items(seller, input);
+    if (context.actor.source === 'mcp' && page.items.some(item => item.listingStatus === 'paused')) {
+      page.warnings.push('Esta página contém anúncios pausados.');
+    }
+    // O custo interno é restrito à gestão web. Só consultamos códigos retornados para este vendedor.
+    if (context.actor.source === 'web' && context.actor.role === 'Administrador') {
+      const costs = await readPromotionProductCosts(page.items.flatMap(item => item.sku ? [item.sku] : [])).catch(() => null);
+      if (!costs) page.warnings.push('Não foi possível consultar os custos do Bling. Informe o custo manualmente ou atualize a lista.');
+      else for (const item of page.items) {
+        const cost = item.sku && costs.get(item.sku);
+        if (cost) item.blingProductCost = cost;
+      }
+    }
+    return page;
   } catch (error) {
     if (!(error instanceof PromotionProviderError)) throw error;
     if (error.status === 401) throw new OperationError('ML_ACCOUNT_DISCONNECTED', 'A sessão do Mercado Livre expirou. Reconecte esta conta.', 409);

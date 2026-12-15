@@ -45,6 +45,21 @@ export function parseAmount(value: string) {
   return /^\d+(?:[,.]\d{1,2})?$/.test(trimmed) ? Number(trimmed.replace(',', '.')) : null;
 }
 
+/** Uma despesa em branco não equivale a uma despesa confirmada de R$ 0. */
+export function promotionCost(product: number | undefined, savedTotal: number | undefined, value: string) {
+  const addExpenses = product !== undefined && savedTotal === undefined;
+  const amount = parseAmount(value);
+  const cents = amount === null ? null
+    : Math.round(amount * 100) + (addExpenses ? Math.round(product * 100) : 0);
+  const total = cents !== null && cents > 0 && cents <= 9_999_999_900 ? cents / 100 : null;
+  const valid = !value.trim() || total !== null;
+  return {
+    label: addExpenses ? 'Outras despesas por unidade (R$)' : 'Custo total unitário (R$)',
+    valid, total, estimate: valid ? total ?? product ?? null : null,
+    productOnly: valid && total === null && product !== undefined,
+  };
+}
+
 export function errorText(error: unknown) {
   return error instanceof Error ? error.message : 'Não foi possível concluir a solicitação.';
 }

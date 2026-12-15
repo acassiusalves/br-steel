@@ -14,7 +14,7 @@ const columns = [
   { name: 'Promoção', width: 'w-[18%]' },
   { name: 'Desconto', width: 'w-[12%]' },
   { name: 'Preço da oferta', width: 'w-[12%]' },
-  { name: 'Margem estimada', width: 'w-[13%]' },
+  { name: 'Custo e margem', width: 'w-[13%]' },
   { name: 'Ações', width: 'w-[20%]' },
 ];
 
@@ -102,9 +102,10 @@ function ListingPublication({ item }: { item: Opportunity }) {
         <p className="text-xs text-slate-600 dark:text-slate-300">#{item.itemId}{item.sku ? ` · SKU ${item.sku}` : ''}</p>
         {item.originalPrice !== null && <p className="text-xs tabular-nums text-slate-600 dark:text-slate-300">Referência <span className="font-semibold text-slate-800 dark:text-slate-100">{money(item.originalPrice)}</span></p>}
         {item.stock !== null && <p className="text-xs text-slate-600 dark:text-slate-300">Estoque {count(item.stock)} un.</p>}
-        {(item.listingType || item.freeShipping || item.listingStatus === 'paused') && (
+        {item.listingStatus === 'paused' && <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">Anúncio pausado</p>}
+        {(item.listingType || item.freeShipping) && (
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            {[item.listingType, item.freeShipping && 'Frete grátis', item.listingStatus === 'paused' && 'Anúncio pausado'].filter(Boolean).join(' · ')}
+            {[item.listingType, item.freeShipping && 'Frete grátis'].filter(Boolean).join(' · ')}
           </p>
         )}
       </div>
@@ -144,7 +145,9 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, onCost, onView
   onView: ListingOffersProps['onView'];
 }) {
   const { campaign, item, rank } = row;
-  const values = pricing(item, undefined, unitCost);
+  const productOnly = unitCost === undefined && item.blingProductCost !== undefined;
+  const costAction = unitCost ? 'Editar custo' : productOnly ? 'Completar custo' : 'Informar custo';
+  const values = pricing(item, undefined, unitCost ?? item.blingProductCost);
   const discountAmount = values.price !== null && item.originalPrice !== null
     ? (Math.round(item.originalPrice * 100) - Math.round(values.price * 100)) / 100 : null;
   const start = item.start ?? campaign.start;
@@ -188,11 +191,16 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, onCost, onView
         </p>}
       </td>
       <td className={cn(cellStyle, 'col-span-2')}>
-        <p className={mobileCaption}>Margem estimada</p>
-        <p className={cn('font-semibold tabular-nums', values.margin !== null && values.margin < 0 && 'text-red-700 dark:text-red-300')}>{percent(values.margin)}</p>
-        {values.contribution !== null && <p className={cn('mt-0.5 text-xs tabular-nums', secondaryText)}>Contribuição {money(values.contribution)}</p>}
-        {onCost && <button type="button" onClick={onCost} className={cn(textAction, '-ml-1.5 mt-0.5')} aria-label={`${unitCost ? 'Editar' : 'Informar'} custo de #${item.itemId}`}>
-          {unitCost ? 'Editar custo' : 'Informar custo'}
+        <p className={mobileCaption}>Custo e margem</p>
+        {productOnly ? <>
+          <p className="font-semibold tabular-nums">{money(item.blingProductCost!)} · Bling</p>
+          {values.margin !== null && <p className={cn('mt-0.5 text-xs tabular-nums', secondaryText)}>{percent(values.margin)} antes das despesas</p>}
+        </> : <>
+          <p className={cn('font-semibold tabular-nums', values.margin !== null && values.margin < 0 && 'text-red-700 dark:text-red-300')}>{percent(values.margin)}</p>
+          {values.contribution !== null && <p className={cn('mt-0.5 text-xs tabular-nums', secondaryText)}>Contribuição {money(values.contribution)}</p>}
+        </>}
+        {onCost && <button type="button" onClick={onCost} className={cn(textAction, '-ml-1.5 mt-0.5')} aria-label={`${costAction} de #${item.itemId}`}>
+          {costAction}
         </button>}
       </td>
       <td className={cn(cellStyle, 'col-span-2', preferred && 'xl:rounded-r-md')}>

@@ -187,7 +187,14 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
     return !page || (page.nextCursor && !page.error);
   });
   const partial = !!(feed.partial || pending.length || failed.length);
-  const warnings = selected.flatMap(c => (feed.pages[campaignKey(c)]?.warnings ?? []).map(w => c.name + ' · ' + w));
+  const warnings = new Map<string, Set<string>>();
+  for (const campaign of selected) {
+    for (const warning of feed.pages[campaignKey(campaign)]?.warnings ?? []) {
+      const names = warnings.get(warning) ?? new Set<string>();
+      names.add(campaign.name);
+      warnings.set(warning, names);
+    }
+  }
   const incomplete = campaigns.some(c => !feed.pages[campaignKey(c)] || feed.pages[campaignKey(c)].nextCursor || feed.pages[campaignKey(c)].error);
   const update = (changes: Partial<Filters>) => {
     setFilters(previous => ({ ...previous, ...changes }));
@@ -236,8 +243,11 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
         <ul>{failed.map(c => <li key={campaignKey(c)}>{c.name} · {feed.pages[campaignKey(c)].error}</li>)}</ul>
         <button className={styles.link} disabled={feed.loadingItems} onClick={() => feed.loadMore(failed, true)}>Recarregar campanhas com falha</button>
       </div>}
-      {warnings.length > 0 && <details className={styles.notice}><summary>Avisos do Mercado Livre ({warnings.length})</summary>
-        {warnings.map((text, i) => <p key={i}>{text}</p>)}</details>}
+      {warnings.size > 0 && <ul className={styles.notice} aria-label="Pendências da consulta">
+        {Array.from(warnings, ([text, names]) => <li key={text}>
+          <strong>{Array.from(names).join(', ')}</strong> · {text}
+        </li>)}
+      </ul>}
       {results.length ? <ListingOffers groups={results.slice(0, visible)} comparing={filters.task === 'compare'} canWrite={canWrite} onCost={g => setEditing(g.itemId)}
         onView={(row, button) => setActive({ row, button })} />
         : feed.loadingItems ? <Loading label="Buscando anúncios…" /> : <div className={styles.empty}>

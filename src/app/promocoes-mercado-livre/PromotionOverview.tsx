@@ -23,7 +23,7 @@ export function Summary({ groups, partial }: { groups: OfferGroup[]; partial: bo
     ['Anúncios', groups.length], ['Ofertas', rows.length],
     ['Para revisar', rows.filter(row => row.rank.score > 0).length],
     ['Participações', rows.filter(isParticipating).length],
-    ['Com custo informado', groups.filter(group => group.unitCost != null).length],
+    ['Com custo', groups.filter(group => group.unitCost != null || group.rows.some(row => row.item.blingProductCost != null)).length],
   ] as const;
   return <section className={styles.summary} aria-label="Resumo das promoções">
     <div><h2>Resumo</h2><small>{partial ? 'Resultados parciais' : 'Resultados dos filtros'}</small></div>

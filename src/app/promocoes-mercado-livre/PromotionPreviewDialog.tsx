@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Calculator, Loader2, ShieldCheck } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -14,7 +14,9 @@ import {
   type Campaign, type Opportunity, type PromotionAccount, type PromotionOperation, type PromotionPreview,
 } from '@/lib/ml-promotions';
 import { PromotionResultAlert, type PromotionStatusResult } from './PromotionStatus';
-import { dateTime, errorText, money, operationNames, parseAmount, percent, requestPromotion, statusLabel } from './promotion-display';
+import { count, dateTime, errorText, money, operationNames, parseAmount, percent, promotionCost, requestPromotion, statusLabel } from './promotion-display';
+
+const confirmLabels = { join: 'Confirmar adesão', update: 'Confirmar alteração', remove: 'Confirmar retirada' };
 
 export default function PromotionPreviewDialog({ account, campaign, item, canCheckStatus, initialCost, simulationOnly = false, onlyOperation, stockLimit, returnFocusTo, fallbackFocusId, onClose }: {
   account: PromotionAccount;
@@ -37,7 +39,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
   const [cost, setCost] = useState(() => initialCost !== undefined && Number.isFinite(initialCost) && initialCost > 0
     ? initialCost.toFixed(2).replace('.', ',') : '');
   const [preview, setPreview] = useState<PromotionPreview | null>(null);
-  const [confirmation, setConfirmation] = useState('');
+  const automatic = !simulationOnly && (initialCost !== undefined || item.blingProductCost !== undefined);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PromotionStatusResult | null>(null);
   const [uncertain, setUncertain] = useState(false);
@@ -63,41 +65,44 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
 
   useEffect(() => {
     if (result || uncertain) resultRef.current?.focus();
-    else if (preview) previewRef.current?.focus();
-  }, [preview, result, uncertain]);
+    else if (preview && !automatic) previewRef.current?.focus();
+  }, [automatic, preview, result, uncertain]);
 
   const editPrice = operation !== null && operation !== 'remove' && requiresPrice(campaign.type);
   const editStock = operation === 'join' && requiresStock(campaign.type);
   const maxStock = Math.min(stockLimit ?? 999_999, 999_999);
   const proposedPrice = editPrice ? parseAmount(price) : null;
-  const parsedCost = parseAmount(cost);
-  const validCost = !cost.trim() || (parsedCost !== null && parsedCost > 0 && parsedCost <= 99_999_999);
+  const basis = promotionCost(item.blingProductCost, initialCost, cost);
+  const validCost = operation === 'remove' || basis.valid;
+  const unitCost = operation === 'remove' ? undefined : basis.total ?? undefined;
+  const validStock = !editStock || (/^\d+$/.test(stock) && Number(stock) >= 1 && Number(stock) <= maxStock);
+  const validPrice = !editPrice || (proposedPrice !== null && proposedPrice > 0 && proposedPrice <= 99_999_999);
   const estimatedPrice = operation === 'remove' ? null : preview ? preview.finalPrice : editPrice ? proposedPrice : undefined;
-  const economics = pricing(preview?.item ?? item, estimatedPrice, validCost ? parsedCost : null);
+  const economics = pricing(preview?.item ?? item, estimatedPrice, basis.estimate);
   const completed = result !== null || uncertain;
   const close = () => { if (!submitting.current) onClose(uncertain || result?.outcome === 'verified' || result?.outcome === 'pending'); };
 
-  function invalidate() {
+  const invalidate = useCallback(() => {
     previewRequest.current?.abort();
+    previewRequest.current = null;
     setBusy(null);
     setPreview(null);
-    setConfirmation('');
     setExpired(false);
     setError(null);
-  }
+  }, []);
 
-  async function makePreview() {
+  const makePreview = useCallback(async () => {
     if (!operation || previewRequest.current || completed) return;
     setError(null);
     if (!validCost) {
-      setError('Informe um custo total unitário positivo, com até duas casas decimais.');
+      setError('Confira os custos e use até duas casas decimais.');
       return;
     }
-    if (editPrice && (proposedPrice === null || proposedPrice <= 0 || proposedPrice > 99_999_999)) {
+    if (!validPrice) {
       setError('Informe um preço promocional positivo, com até duas casas decimais.');
       return;
     }
-    if (editStock && (!/^\d+$/.test(stock) || Number(stock) < 1 || Number(stock) > maxStock)) {
+    if (!validStock) {
       setError('Informe uma quantidade inteira entre 1 e ' + maxStock.toLocaleString('pt-BR') + ' unidades.');
       return;
     }
@@ -107,7 +112,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
       itemId: item.itemId, offerId: item.offerId ?? undefined, operation,
       price: editPrice ? proposedPrice ?? undefined : undefined,
       stock: editStock ? Number(stock) : undefined,
-      unitCost: parsedCost ?? undefined,
+      unitCost,
       ...(simulationOnly ? { simulationOnly: true } : {}),
     });
     if (!input.success) {
@@ -121,7 +126,12 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
     setBusy('preview');
     try {
       const fresh = await requestPromotion<'preview'>(input.data, request.signal);
-      if (!request.signal.aborted) setPreview(fresh);
+      if (request.signal.aborted) return;
+      if (fresh.item.sku !== item.sku) {
+        setError('O SKU mudou. Feche esta janela e atualize os anúncios antes de continuar.');
+        return;
+      }
+      setPreview(fresh);
     } catch (failure) {
       if (!request.signal.aborted) setError(errorText(failure));
     } finally {
@@ -130,17 +140,27 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
         setBusy(null);
       }
     }
-  }
+  }, [account.accountId, campaign.promotionId, campaign.type, completed, editPrice, editStock, invalidate,
+    item.itemId, item.offerId, item.sku, maxStock, operation, proposedPrice, simulationOnly, stock, unitCost, validCost, validPrice, validStock]);
+
+  // Somente a leitura é automática. Alterar qualquer campo invalida a autorização anterior.
+  const unchangedPrice = operation === 'update' && proposedPrice === item.price;
+  const pendingValidation = automatic && !!operation && !completed && !preview && !error && validCost && validPrice && validStock && !unchangedPrice;
+  useEffect(() => {
+    if (!pendingValidation || busy) return;
+    const timer = window.setTimeout(() => void makePreview(), 450);
+    return () => window.clearTimeout(timer);
+  }, [pendingValidation, busy, makePreview]);
 
   async function confirm() {
-    if (simulationOnly || !preview?.token || expired || !(Date.now() < Date.parse(preview.expiresAt))
-      || confirmation !== preview.confirmation || submitting.current || completed) return;
+    if (simulationOnly || !preview?.token || !preview.confirmation || expired || !(Date.now() < Date.parse(preview.expiresAt))
+      || submitting.current || completed) return;
 
     submitting.current = true;
     setBusy('confirm');
     setError(null);
     try {
-      const response = await requestPromotion<'confirm'>({ action: 'confirm', token: preview.token, confirmation });
+      const response = await requestPromotion<'confirm'>({ action: 'confirm', token: preview.token, confirmation: preview.confirmation });
       setResult(response);
     } catch (failure) {
       setError(errorText(failure));
@@ -174,6 +194,8 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
 
   const displayed = preview?.item ?? item;
   const displayedCampaign = preview?.campaign ?? campaign;
+  const currentSuggestion = pricing(displayed).price;
+  const changedSuggestion = preview && operation === 'join' && currentSuggestion !== null && initialPrice !== currentSuggestion;
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
@@ -189,7 +211,7 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
         }}
       >
         <DialogHeader className="pr-6 text-left">
-          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">Condições da promoção</DialogTitle>
+          <DialogTitle ref={titleRef} tabIndex={-1} className="outline-none">{actions.length === 1 ? operationNames[actions[0]] + (actions[0] === 'join' ? ' à promoção' : '') : 'Condições da promoção'}</DialogTitle>
           <DialogDescription className="[overflow-wrap:anywhere]">{account.name} ({account.accountId}) · {displayedCampaign.name} ({displayedCampaign.promotionId}) · {promotionTypeLabel(displayedCampaign.type)}</DialogDescription>
         </DialogHeader>
 
@@ -209,14 +231,14 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
           </div>
           <dl className="mt-3 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-2">
             <Detail name="Preço de referência" value={money(displayed.originalPrice)} />
-            <Detail name={displayed.status === 'candidate' ? 'Preço proposto' : 'Preço da oferta'} value={money(pricing(displayed).price)} />
+            <Detail name={displayed.status === 'candidate' ? 'Sugestão do Mercado Livre' : 'Preço da oferta'} value={money(currentSuggestion)} />
             {(displayed.minPrice !== null || displayed.maxPrice !== null) && <Detail name="Faixa de preço" value={`${money(displayed.minPrice)} a ${money(displayed.maxPrice)}`} />}
             {(displayed.minStock !== null || displayed.maxStock !== null) && <Detail name="Faixa de estoque da oferta" value={`${displayed.minStock ?? '—'} a ${displayed.maxStock ?? '—'} un.`} />}
             {displayed.stock !== null && <Detail name="Estoque disponível do anúncio" value={`${displayed.stock} un.`} />}
             {displayed.reservedStock != null && <Detail name="Reservado na campanha" value={`${displayed.reservedStock} un.`} />}
             {displayed.remainingStock != null && <Detail name="Saldo na campanha" value={`${displayed.remainingStock} un.`} />}
-            <Detail name={displayed.meliFromCampaign ? 'Aporte do ML na campanha' : 'Aporte do ML na oferta'} value={percent(displayed.meliPercentage)} />
-            <Detail name={displayed.sellerFromCampaign ? 'Parcela do vendedor na campanha' : 'Parcela do vendedor na oferta'} value={percent(displayed.sellerPercentage)} />
+            {displayed.meliPercentage !== null && <Detail name={displayed.meliFromCampaign ? 'Aporte do ML na campanha' : 'Aporte do ML na oferta'} value={percent(displayed.meliPercentage)} />}
+            {displayed.sellerPercentage !== null && <Detail name={displayed.sellerFromCampaign ? 'Parcela do vendedor na campanha' : 'Parcela do vendedor na oferta'} value={percent(displayed.sellerPercentage)} />}
             <Detail name="Início" value={dateTime(displayed.start ?? displayedCampaign.start)} />
             <Detail name="Término" value={dateTime(displayed.end ?? displayedCampaign.end)} />
             {displayedCampaign.deadline && <Detail name="Prazo de adesão" value={dateTime(displayedCampaign.deadline)} />}
@@ -234,25 +256,26 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
           </Alert>
         )}
 
-        {actions.length > 0 && !completed && (
+        {(actions.length > 1 || editPrice || editStock) && !completed && (
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5 sm:col-span-2">
+            {actions.length > 1 && <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="promotion-operation">Operação</Label>
-              <Select value={operation ?? undefined} disabled={busy !== null} onValueChange={(value: PromotionOperation) => { setOperation(value); invalidate(); }}>
+              <Select value={operation ?? undefined} disabled={busy === 'confirm'} onValueChange={(value: PromotionOperation) => { setOperation(value); invalidate(); }}>
                 <SelectTrigger id="promotion-operation"><SelectValue /></SelectTrigger>
                 <SelectContent>{actions.map((action) => <SelectItem key={action} value={action}>{operationNames[action]}</SelectItem>)}</SelectContent>
               </Select>
-            </div>
+            </div>}
             {editPrice && (
               <div className="space-y-1.5">
-                <Label htmlFor="promotion-price">Preço promocional (R$)</Label>
-                <Input id="promotion-price" inputMode="decimal" placeholder="0,00" value={price} disabled={busy !== null} onChange={(event) => { setPrice(event.target.value); invalidate(); }} />
+                <Label htmlFor="promotion-price">Preço escolhido (R$)</Label>
+                <Input id="promotion-price" inputMode="decimal" placeholder="0,00" value={price} disabled={busy === 'confirm'} onChange={(event) => { setPrice(event.target.value); invalidate(); }} />
+                {unchangedPrice && <p className="text-xs text-muted-foreground">Informe o novo preço para conferir as condições.</p>}
               </div>
             )}
             {editStock && (
               <div className="space-y-1.5">
                 <Label htmlFor="promotion-stock">Estoque para a promoção (un.)</Label>
-                <Input id="promotion-stock" inputMode="numeric" placeholder="0" value={stock} disabled={busy !== null}
+                <Input id="promotion-stock" inputMode="numeric" placeholder="0" value={stock} disabled={busy === 'confirm'}
                   aria-describedby={stockLimit !== undefined ? 'promotion-stock-limit' : undefined}
                   onChange={(event) => { setStock(event.target.value); invalidate(); }} />
                 {stockLimit !== undefined && <p id="promotion-stock-limit" className="text-xs text-muted-foreground">Simule até {maxStock.toLocaleString('pt-BR')} unidades neste cenário.</p>}
@@ -262,46 +285,47 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
         )}
 
         {operation !== 'remove' && !completed && (
-          <section className="rounded-lg border border-blue-200 bg-[#eef4ff] p-3 dark:border-blue-900 dark:bg-[#172840]" aria-labelledby="promotion-simulation-title">
-            <h3 id="promotion-simulation-title" className="flex items-center gap-2 text-sm font-semibold"><Calculator aria-hidden="true" className="h-4 w-4 text-primary" /> Simulação por unidade</h3>
-            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          <section className="space-y-3 border-t pt-3" aria-labelledby="promotion-simulation-title">
+            <h3 id="promotion-simulation-title" className="flex items-center gap-2 text-sm font-semibold"><Calculator aria-hidden="true" className="h-4 w-4 text-primary" /> Resultado por unidade</h3>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {item.blingProductCost !== undefined && <div className="space-y-1.5">
+                <Label htmlFor="promotion-product-cost">Produto no Bling (R$)</Label>
+                <Input id="promotion-product-cost" className="bg-muted" readOnly value={item.blingProductCost.toFixed(2).replace('.', ',')} />
+              </div>}
               <div className="space-y-1.5">
-                <Label htmlFor="promotion-cost">Custo total unitário (R$)</Label>
-                <Input id="promotion-cost" inputMode="decimal" placeholder="Ex. 25,90" value={cost} aria-invalid={!validCost} disabled={busy !== null} onChange={(event) => { setCost(event.target.value); invalidate(); }} />
+                <Label htmlFor="promotion-cost">{basis.label}</Label>
+                <Input id="promotion-cost" inputMode="decimal" placeholder="0,00" value={cost} aria-invalid={!validCost} disabled={busy === 'confirm'} onChange={(event) => { setCost(event.target.value); invalidate(); }} />
               </div>
-              <dl aria-live="polite" className="grid grid-cols-2 gap-3 sm:items-end">
-                <Detail name="Contribuição estimada" value={money(economics.contribution)} />
-                <Detail name="Margem estimada" value={percent(economics.margin)} />
-              </dl>
             </div>
-            <p className="mt-2 text-xs text-muted-foreground">Inclua produto, tarifa, frete, tributos e demais despesas. A estimativa considera o preço da oferta sem repasses ou descontos extras do Mercado Livre ao comprador.</p>
+            <dl aria-live="polite" className="grid grid-cols-2 gap-3 rounded-md bg-[#eef4ff] p-3 text-sm dark:bg-[#172840] sm:grid-cols-3">
+              <Detail name={basis.productOnly ? 'Custo do produto' : 'Custo total'} value={money(basis.estimate)} />
+              <Detail name={basis.productOnly ? 'Saldo bruto' : 'Contribuição estimada'} value={money(economics.contribution)} />
+              <Detail name={basis.productOnly ? 'Margem bruta' : 'Margem estimada'} value={percent(economics.margin)} />
+            </dl>
+            <p className="text-xs text-muted-foreground">{basis.productOnly
+              ? 'Só o produto foi descontado. Inclua frete, tarifa e outras despesas para estimar a margem.'
+              : 'Considere todas as despesas por unidade. A estimativa não inclui repasses ou descontos extras do Mercado Livre.'}</p>
             {economics.contribution != null && economics.contribution <= 0 &&
-              <p role="status" className="mt-2 text-sm font-semibold text-red-700 dark:text-red-300">O preço não supera o custo informado. Revise os valores antes de participar.</p>}
-            {!cost.trim() && <p className="mt-1 text-xs text-muted-foreground">Informe o custo total para estimar a margem e a contribuição.</p>}
-            {!validCost && <p className="mt-1 text-xs text-destructive">Digite um valor positivo com até duas casas decimais.</p>}
+              <p role="status" className="text-sm font-semibold text-red-700 dark:text-red-300">O preço não supera o custo informado. Revise os valores antes de participar.</p>}
+            {!validCost && <p role="alert" className="text-xs text-destructive">Confira o valor e use até duas casas decimais.</p>}
           </section>
         )}
 
         {preview && !completed && (
-          <div className="space-y-3 rounded-lg border border-primary/25 p-3">
-            <h3 ref={previewRef} tabIndex={-1} className="flex items-center gap-2 text-sm font-semibold outline-none"><ShieldCheck aria-hidden="true" className="h-4 w-4 text-primary" />Prévia validada</h3>
-            <dl className="grid grid-cols-2 gap-3 text-sm">
-              <Detail name="Operação" value={operationNames[preview.input.operation]} />
-              <Detail name="Válida até (Brasília)" value={dateTime(preview.expiresAt)} />
-              <Detail name={preview.input.operation === 'remove' ? 'Preço da oferta atual' : 'Preço da prévia'} value={money(preview.input.operation === 'remove' ? pricing(displayed).price : preview.finalPrice)} />
-              {preview.input.stock !== undefined && <Detail name="Estoque para a promoção" value={`${preview.input.stock} un.`} />}
-            </dl>
-            {preview.warnings.length > 0 && <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">{preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
-            {simulationOnly ? <p className="text-sm font-medium">Prévia somente para simulação.</p>
-              : !preview.token && <p className="text-sm font-medium">A confirmação está indisponível para esta prévia.</p>}
-            {expired && <p role="status" className="text-sm text-destructive">A prévia expirou. Gere outra para continuar.</p>}
-            {!simulationOnly && preview.token && !expired && (
-              <div className="space-y-1.5">
-                <Label htmlFor="promotion-confirmation">Para confirmar, digite <strong className="break-all">{preview.confirmation}</strong></Label>
-                <Input id="promotion-confirmation" value={confirmation} autoComplete="off" spellCheck={false} disabled={busy !== null} onChange={(event) => setConfirmation(event.target.value)} />
-                <p className="text-xs text-muted-foreground">Essa ação será enviada ao Mercado Livre para este anúncio e campanha.</p>
-              </div>
-            )}
+          <div className="space-y-1.5 border-t pt-3 text-sm" aria-live="polite">
+            {expired ? <p role="status" className="text-destructive">As condições expiraram. Atualize para continuar.</p> : <>
+              <h3 ref={previewRef} tabIndex={-1} className="flex items-center gap-2 font-semibold outline-none">
+                <ShieldCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-primary" />
+                {preview.input.operation === 'remove' ? 'Retirar a oferta de ' + money(pricing(displayed).price)
+                  : (preview.input.operation === 'join' ? 'Aderir por ' : 'Alterar para ') + money(preview.finalPrice)}
+                {preview.input.stock !== undefined && ' · ' + count(preview.input.stock) + ' un.'}
+              </h3>
+              {changedSuggestion && <p role="status" className="font-medium text-amber-900 dark:text-amber-200">
+                O Mercado Livre atualizou a sugestão para {money(currentSuggestion)}. Confira o preço de adesão antes de confirmar.
+              </p>}
+              {preview.token && !simulationOnly && <p className="text-xs text-muted-foreground">Ao confirmar, a alteração será enviada ao Mercado Livre. Condições válidas até {dateTime(preview.expiresAt)} (Brasília).</p>}
+              {preview.warnings.map(warning => <p className="text-sm text-muted-foreground" key={warning}>{warning}</p>)}
+            </>}
           </div>
         )}
 
@@ -320,16 +344,16 @@ export default function PromotionPreviewDialog({ account, campaign, item, canChe
             {busy === 'status' && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
             {busy === 'status' ? 'Conferindo…' : 'Conferir resultado'}
           </Button>}
-          {operation && !completed && (
-            <Button variant={!simulationOnly && preview?.token && !expired ? 'outline' : 'default'} onClick={() => void makePreview()} disabled={busy !== null}>
-              {busy === 'preview' && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
-              {busy === 'preview' ? 'Gerando prévia…' : preview ? 'Gerar nova prévia' : 'Gerar prévia'}
+          {operation && !completed && (!preview || expired) && (
+            <Button type="button" onClick={() => void makePreview()} disabled={busy !== null || pendingValidation || unchangedPrice}>
+              {(busy === 'preview' || pendingValidation) && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
+              {busy === 'preview' || pendingValidation ? 'Conferindo condições…' : expired || error ? 'Atualizar condições' : 'Gerar prévia'}
             </Button>
           )}
           {!simulationOnly && preview?.token && !expired && !completed && (
-            <Button variant={preview.input.operation === 'remove' ? 'destructive' : 'default'} onClick={() => void confirm()} disabled={busy !== null || confirmation !== preview.confirmation}>
+            <Button type="button" variant={preview.input.operation === 'remove' ? 'destructive' : 'default'} onClick={() => void confirm()} disabled={busy !== null}>
               {busy === 'confirm' && <Loader2 aria-hidden="true" className="mr-2 h-4 w-4 animate-spin" />}
-              {busy === 'confirm' ? 'Aguardando Mercado Livre…' : 'Confirmar no Mercado Livre'}
+              {busy === 'confirm' ? 'Aguardando Mercado Livre…' : confirmLabels[preview.input.operation]}
             </Button>
           )}
         </DialogFooter>
