@@ -6,17 +6,20 @@ import {
   PROMOTIONS_PAGE, promotionsSchema, promotionsSchemas,
   type PreviewInput, type PromotionPreview, type PromotionsInput, type PromotionsResult,
 } from '@/lib/ml-promotions';
+import { canQuotePayout } from '@/lib/promotion-payout';
+import { quotePromotionPayout } from '@/server/integrations/ml-promotion-payout';
 import { signServerPayload } from '@/lib/server-signature';
 import type { AccessContext } from '@/server/access/types';
 import {
   changeCampaignOffer, corroborateRemoval, enrichCampaignOffers, findCampaignOffers, isRemovalState, listCampaignOffers, listCampaigns,
-  requireCampaign, requirePromotionListing, verifyLightningTarget, type CampaignOffer,
+  listingForQuote, requireCampaign, requirePromotionListing, verifyLightningTarget, type CampaignOffer,
 } from '@/server/integrations/ml-promotions';
 import {
   asRecord, asString, listPromotionAccounts, openPromotionSeller, PromotionProviderError, type PromotionSeller,
 } from '@/server/integrations/ml-promotions-client';
 import { OperationError, requireOperation } from './common';
 import { readPromotionSupply } from '@/server/persistence/promotion-supply';
+import { readPromotionProductCosts } from '@/server/persistence/promotion-supply-catalog';
 import { promotionLedger, readPromotionAudit, type PromotionDispatch, type PromotionProviderEvidence } from './ml-promotions-ledger';
 import { exposeOffer, offerFingerprint, participating, selectOffer, validateIntent } from './ml-promotions-rules';
 
@@ -77,7 +80,7 @@ function confirmationText(value: Pick<PreviewToken, 'input' | 'reference'>) {
   return `CONFIRMAR ${operation} ${value.input.itemId} ${value.reference.slice(0, 8)}`;
 }
 
-async function inspectOffer(seller: PromotionSeller, input: PreviewInput) {
+async function inspectOffer(seller: PromotionSeller, input: PreviewInput, quote: boolean) {
   const [campaign, listing] = await Promise.all([
     requireCampaign(seller, input), requirePromotionListing(seller, input.itemId),
   ]);
@@ -89,15 +92,19 @@ async function inspectOffer(seller: PromotionSeller, input: PreviewInput) {
   const item = exposeOffer(campaign, offer, offers);
   const finalPrice = validateIntent(campaign, offer, item, input);
   if (input.type === 'LIGHTNING') await verifyLightningTarget(seller, input, offer);
+  const terms = offerFingerprint(campaign, offer);
+  if (quote && finalPrice !== null) {
+    item.payout = canQuotePayout(item, campaign) ? await quotePromotionPayout(seller, listing, finalPrice) : null;
+  }
   return {
     campaign, listing, offers, offer, item, finalPrice,
-    fingerprint: offerFingerprint(campaign, offer),
+    fingerprint: item.payout === undefined ? terms : JSON.stringify([terms, item.payout]),
   };
 }
 
 async function preview(context: AccessContext, input: PreviewInput): Promise<PromotionPreview> {
   const seller = await openPromotionSeller(input.accountId);
-  const { campaign, item, finalPrice, fingerprint } = await inspectOffer(seller, input);
+  const { campaign, item, finalPrice, fingerprint } = await inspectOffer(seller, input, context.actor.source === 'web');
   const expires = Date.now() + ttl;
   const details: PreviewToken = { reference: randomUUID(), actor: actorKey(context), sellerId: seller.sellerId, expires, fingerprint, input };
   const enabled = !input.simulationOnly && canWrite(context);
@@ -106,7 +113,7 @@ async function preview(context: AccessContext, input: PreviewInput): Promise<Pro
     warnings.push('Ao retirar esta oferta, o anúncio deixa de ser candidato a esta promoção.');
   }
   if (item.boosted) warnings.push('O preço exibido ao comprador pode incluir o desconto adicional aplicado pelo Mercado Livre.');
-  if (input.unitCost !== undefined) warnings.push('A estimativa usa o custo total informado. Inclua nele frete, tarifas e impostos.');
+  if (context.actor.source === 'mcp' && input.unitCost !== undefined) warnings.push('A estimativa usa o custo total informado. Inclua nele frete, tarifas e impostos.');
   return {
     action: 'preview', input, campaign, item, finalPrice, warnings, reference: details.reference,
     expiresAt: new Date(expires).toISOString(), token: enabled ? seal('preview', details) : null,
@@ -157,7 +164,9 @@ async function confirm(context: AccessContext, token: string, confirmation: stri
     throw new OperationError('ML_PREVIEW_INVALID', 'A prévia expirou ou não pertence a este acesso. Gere uma nova.', 409);
   }
   if (confirmation !== confirmationText(details)) {
-    throw new OperationError('ML_CONFIRMATION_MISMATCH', 'Digite a confirmação exatamente como aparece na prévia.', 422);
+    throw new OperationError('ML_CONFIRMATION_MISMATCH', context.actor.source === 'web'
+      ? 'A confirmação não corresponde à oferta. Atualize as condições.'
+      : 'Digite a confirmação exatamente como aparece na prévia.', 422);
   }
 
   const { input, reference, sellerId } = details;
@@ -169,7 +178,7 @@ async function confirm(context: AccessContext, token: string, confirmation: stri
 
   let dispatch: PromotionDispatch;
   try {
-    const current = await inspectOffer(seller, input);
+    const current = await inspectOffer(seller, input, context.actor.source === 'web');
     if (current.fingerprint !== details.fingerprint || details.expires <= Date.now()) {
       throw new OperationError('ML_OFFER_CHANGED', 'A oferta mudou ou a prévia expirou. Gere uma nova prévia.', 409);
     }
@@ -277,7 +286,6 @@ Promise<Extract<PromotionsResult, {action:'items'}>> {
   if (token && !nextCursor) warnings.push('A referência da próxima página excedeu o limite. Consulta parcial.');
   const total = compare ? activeTotal :
     listingStatus === 'paused' && activeTotal !== null && upstream.total !== null ? activeTotal + upstream.total : null;
-  if (listingStatus === 'paused' && offers.length) warnings.push('Esta página contém anúncios pausados.');
   return {
     action: 'items', campaign, items: offers.map(offer => exposeOffer(campaign, offer, siblings.get(offer.itemId), listingStatus)),
     nextCursor, total, warnings, partial: repeats || capped || incomplete || token !== nextCursor || offers.length !== upstream.rows.length,
@@ -327,13 +335,36 @@ export async function mlPromotions(context: AccessContext, raw: PromotionsInput)
         canCheckStatus: context.actor.role === 'Administrador' && (context.actor.source === 'web' || enabled),
       };
     }
+    if (input.action === 'quotes') {
+      if (context.actor.source !== 'web') throw new OperationError('FORBIDDEN', 'Consulta disponível na Central de promoções.', 403);
+      const seller = await openPromotionSeller(input.accountId);
+      // Não aceitar categoria, tipo de anúncio ou logística informados pelo navegador.
+      const quotes = await Promise.all(input.items.map(async ({ itemId, price }) => {
+        const listing = await listingForQuote(seller, itemId).catch(() => null);
+        return listing ? quotePromotionPayout(seller, listing, price) : null;
+      }));
+      return { action: 'quotes', quotes };
+    }
     if (input.action === 'compare') return await compareOffers(context, input);
     if (input.action === 'preview') return await preview(context, input);
     if (input.action === 'confirm') return await confirm(context, input.token, input.confirmation);
     if (input.action === 'status') return await operationStatus(context, input.reference);
     const seller = await openPromotionSeller(input.accountId);
     if (input.action === 'campaigns') return { action: 'campaigns', ...await listCampaigns(seller) };
-    return await items(seller, input);
+    const page = await items(seller, input);
+    if (context.actor.source === 'mcp' && page.items.some(item => item.listingStatus === 'paused')) {
+      page.warnings.push('Esta página contém anúncios pausados.');
+    }
+    // O custo interno é restrito à gestão web. Só consultamos códigos retornados para este vendedor.
+    if (context.actor.source === 'web' && context.actor.role === 'Administrador') {
+      const costs = await readPromotionProductCosts(page.items.flatMap(item => item.sku ? [item.sku] : [])).catch(() => null);
+      if (!costs) page.warnings.push('Não foi possível consultar os custos do Bling. Informe o custo manualmente ou atualize a lista.');
+      else for (const item of page.items) {
+        const cost = item.sku && costs.get(item.sku);
+        if (cost) item.blingProductCost = cost;
+      }
+    }
+    return page;
   } catch (error) {
     if (!(error instanceof PromotionProviderError)) throw error;
     if (error.status === 401) throw new OperationError('ML_ACCOUNT_DISCONNECTED', 'A sessão do Mercado Livre expirou. Reconecte esta conta.', 409);

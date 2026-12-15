@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { PromotionPayout } from './promotion-payout';
 import type { SupplyPage, SupplySnapshot } from './promotion-supply';
 
 export const PROMOTIONS_PAGE = '/promocoes-mercado-livre';
@@ -11,6 +12,10 @@ export const promotionsSchemas = {
   accounts: z.object({ action: z.literal('accounts') }).strict(),
   campaigns: z.object({ action: z.literal('campaigns'), accountId }).strict(),
   items: z.object({ action: z.literal('items'), ...campaign, cursor: z.string().min(1).max(4096).optional() }).strict(),
+  quotes: z.object({
+    action: z.literal('quotes'), accountId,
+    items: z.array(z.object({ itemId: z.string().regex(/^MLB[0-9]{5,20}$/), price: money }).strict()).min(1).max(5),
+  }).strict(),
   compare: z.object({
     action: z.literal('compare'), campaigns: z.array(comparisonTarget).min(1).max(2),
     reserveDays: z.number().int().min(1).max(365).optional(),
@@ -30,7 +35,7 @@ export const promotionsSchemas = {
 };
 export const promotionsSchema = z.discriminatedUnion('action', [
   promotionsSchemas.accounts, promotionsSchemas.campaigns, promotionsSchemas.items, promotionsSchemas.compare,
-  promotionsSchemas.preview, promotionsSchemas.confirm, promotionsSchemas.status,
+  promotionsSchemas.quotes, promotionsSchemas.preview, promotionsSchemas.confirm, promotionsSchemas.status,
 ]);
 export type PromotionsInput = z.infer<typeof promotionsSchema>;
 export type PreviewInput = z.infer<typeof promotionsSchemas.preview>;
@@ -42,6 +47,10 @@ export type Campaign = {
   meliPercentage?: number | null; sellerPercentage?: number | null;
 };
 export type Opportunity = {
+  /** Somente o produto. Não substitui o custo total da oferta. */
+  blingProductCost?: number;
+  /** Ausente durante a consulta e nulo quando não há cotação completa. */
+  payout?: PromotionPayout | null;
   logistics?: 'local' | 'full' | 'unknown';
   itemId: string; offerId: string | null; title: string; sku: string | null; status: string;
   originalPrice: number | null; price: number | null; suggestedPrice: number | null;
@@ -67,6 +76,7 @@ export type PromotionsResult =
   | { action: 'compare'; pages: SupplyPage[]; supply: SupplySnapshot }
   | { action: 'campaigns'; campaigns: Campaign[]; partial: boolean }
   | { action: 'items'; partial: boolean; campaign: Campaign; items: Opportunity[]; nextCursor: string | null; total: number | null; warnings: string[] }
+  | { action: 'quotes'; quotes: (PromotionPayout | null)[] }
   | PromotionPreview
   | { action: 'status'; outcome: 'verified' | 'pending' | 'rejected'; message: string; reference: string }
   | { action: 'confirm'; outcome: 'verified' | 'pending' | 'rejected'; message: string; reference: string };

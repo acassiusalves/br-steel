@@ -13,8 +13,10 @@ import { CostDialog, PromotionFilters } from './PromotionFilters';
 import ListingOffers from './ListingOffers';
 import SupplyOpportunities, { defaultSupplyCriteria, type SupplyCriteria } from './SupplyOpportunities';
 import { campaignKey, count, errorText, requestPromotion } from './promotion-display';
-import { freshFilters, groupRows, selectGroups, type Filters, type OfferRow } from './promotion-view';
+import { freshFilters, groupRows, selectGroups, type Filters } from './promotion-view';
+import { usePromotionPayouts } from './usePromotionPayouts';
 import { usePromotionFeed } from './usePromotionFeed';
+import { useOfferJoin, type OfferDetails } from './useOfferJoin';
 import styles from './central.module.css';
 
 const views = { quick: 'Visão geral', opportunities: 'Oportunidades', campaigns: 'Campanhas' } as const;
@@ -159,7 +161,8 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
   const [previousView, setPreviousView] = useState(view);
   const [editing, setEditing] = useState('');
   const [visible, setVisible] = useState(batch);
-  const [active, setActive] = useState<{ row: OfferRow; button: HTMLButtonElement } | null>(null);
+  const [active, setActive] = useState<OfferDetails | null>(null);
+  const direct = useOfferJoin(account, canWrite, feed.refresh, setActive);
   const [now, setNow] = useState(() => Date.now());
 
   if (previousView !== view) {
@@ -178,7 +181,15 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
     (feed.pages[campaignKey(campaign)]?.items ?? []).map(item => ({ campaign, item, rank: rankOpportunity(item, campaign, now) }))),
   [campaigns, feed.pages, now]);
   const groups = useMemo(() => groupRows(rows, costs), [rows, costs]);
-  const results = useMemo(() => selectGroups(groups, filters, now), [groups, filters, now]);
+  const filtered = useMemo(() => selectGroups(groups, filters, now), [groups, filters, now]);
+  const sortByMargin = filters.sort === 'margin';
+  const targets = sortByMargin ? filtered : filtered.slice(0, visible);
+  const { quotedItem, loading: quoting } = usePromotionPayouts(account.accountId,
+    targets.flatMap(group => group.rows), feed.revision);
+  const quoted = targets.map(group => ({
+    ...group, rows: group.rows.map(row => ({ ...row, item: quotedItem(row) })),
+  }));
+  const results = sortByMargin ? selectGroups(quoted, filters, now) : [...quoted, ...filtered.slice(visible)];
   const costGroup = editing && results.find(g => g.itemId === editing);
   const selected = campaigns.filter(c => (!filters.type || filters.type === c.type) && (!filters.campaign || filters.campaign === campaignKey(c)));
   const failed = selected.filter(c => feed.pages[campaignKey(c)]?.error);
@@ -187,7 +198,14 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
     return !page || (page.nextCursor && !page.error);
   });
   const partial = !!(feed.partial || pending.length || failed.length);
-  const warnings = selected.flatMap(c => (feed.pages[campaignKey(c)]?.warnings ?? []).map(w => c.name + ' · ' + w));
+  const warnings = new Map<string, Set<string>>();
+  for (const campaign of selected) {
+    for (const warning of feed.pages[campaignKey(campaign)]?.warnings ?? []) {
+      const names = warnings.get(warning) ?? new Set<string>();
+      names.add(campaign.name);
+      warnings.set(warning, names);
+    }
+  }
   const incomplete = campaigns.some(c => !feed.pages[campaignKey(c)] || feed.pages[campaignKey(c)].nextCursor || feed.pages[campaignKey(c)].error);
   const update = (changes: Partial<Filters>) => {
     setFilters(previous => ({ ...previous, ...changes }));
@@ -198,7 +216,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
   const label = 'Promoções de ' + account.name;
   const toolbar = <div className={styles.toolbar}>
     {tabs}
-    <button className={styles.link} onClick={feed.refresh} disabled={feed.loadingItems || feed.loadingCampaigns}>
+    <button className={styles.link} onClick={feed.refresh} disabled={feed.loadingItems || feed.loadingCampaigns || !!direct.busy}>
       <RefreshCw size={15} aria-hidden="true" className={feed.loadingItems || feed.loadingCampaigns ? 'animate-spin motion-reduce:animate-none' : ''} />Atualizar
     </button>
   </div>;
@@ -236,9 +254,13 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
         <ul>{failed.map(c => <li key={campaignKey(c)}>{c.name} · {feed.pages[campaignKey(c)].error}</li>)}</ul>
         <button className={styles.link} disabled={feed.loadingItems} onClick={() => feed.loadMore(failed, true)}>Recarregar campanhas com falha</button>
       </div>}
-      {warnings.length > 0 && <details className={styles.notice}><summary>Avisos do Mercado Livre ({warnings.length})</summary>
-        {warnings.map((text, i) => <p key={i}>{text}</p>)}</details>}
-      {results.length ? <ListingOffers groups={results.slice(0, visible)} comparing={filters.task === 'compare'} canWrite={canWrite} onCost={g => setEditing(g.itemId)}
+      {warnings.size > 0 && <ul className={styles.notice} aria-label="Pendências da consulta">
+        {Array.from(warnings, ([text, names]) => <li key={text}>
+          <strong>{Array.from(names).join(', ')}</strong> · {text}
+        </li>)}
+      </ul>}
+      {sortByMargin && quoting && <p className={styles.progress} role="status">Calculando as margens para ordenar os anúncios…</p>}
+      {results.length ? <ListingOffers groups={results.slice(0, visible)} comparing={filters.task === 'compare'} canWrite={canWrite} direct={direct} onCost={g => setEditing(g.itemId)}
         onView={(row, button) => setActive({ row, button })} />
         : feed.loadingItems ? <Loading label="Buscando anúncios…" /> : <div className={styles.empty}>
           <h2>{partial ? 'Ainda não há anúncios neste recorte' : 'Nenhum anúncio encontrado'}</h2>
@@ -257,6 +279,7 @@ function AccountPromotions({ account, view, tabs, canWrite, canCheckStatus, cost
       setEditing('');
     }} />}
     {active && <PromotionPreviewDialog account={account} campaign={active.row.campaign} item={active.row.item}
+      receipt={active.receipt} notice={active.notice}
       initialCost={costs[active.row.item.itemId]} canCheckStatus={canCheckStatus} returnFocusTo={active.button}
       fallbackFocusId="promotion-search" onClose={refresh => { setActive(null); if (refresh) feed.refresh(); }} />}
   </section>;

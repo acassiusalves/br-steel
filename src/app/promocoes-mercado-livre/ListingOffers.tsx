@@ -4,9 +4,11 @@ import { useId, useState } from 'react';
 import Image from 'next/image';
 import { ChevronDown, ChevronUp, ImageOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { pricing, promotionTypeLabel, type Opportunity } from '@/lib/ml-promotions';
+import { promotionEconomics } from '@/lib/promotion-payout';
+import { promotionTypeLabel, type Opportunity } from '@/lib/ml-promotions';
 import { cn } from '@/lib/utils';
 import { campaignKey, count, dateTime, itemKey, money, percent, statusLabel } from './promotion-display';
+import { offerKey, suggestedJoin, type useOfferJoin } from './useOfferJoin';
 import type { OfferGroup, OfferRow } from './promotion-view';
 
 const columns = [
@@ -14,7 +16,7 @@ const columns = [
   { name: 'Promoção', width: 'w-[18%]' },
   { name: 'Desconto', width: 'w-[12%]' },
   { name: 'Preço da oferta', width: 'w-[12%]' },
-  { name: 'Margem estimada', width: 'w-[13%]' },
+  { name: 'Custo unitário', width: 'w-[13%]' },
   { name: 'Ações', width: 'w-[20%]' },
 ];
 
@@ -27,11 +29,12 @@ type ListingOffersProps = {
   groups: OfferGroup[];
   comparing: boolean;
   canWrite: boolean;
+  direct: ReturnType<typeof useOfferJoin>;
   onCost: (group: OfferGroup) => void;
   onView: (row: OfferRow, button: HTMLButtonElement) => void;
 };
 
-export default function ListingOffers({ groups, comparing, canWrite, onCost, onView }: ListingOffersProps) {
+export default function ListingOffers({ groups, comparing, canWrite, direct, onCost, onView }: ListingOffersProps) {
   return (
     <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
       <table className="block w-full text-left text-[13px] text-slate-900 dark:text-slate-100 xl:table xl:table-fixed xl:border-separate xl:border-spacing-0">
@@ -45,14 +48,14 @@ export default function ListingOffers({ groups, comparing, canWrite, onCost, onV
           </tr>
         </thead>
         {groups.map((group, index) => (
-          <ListingGroup key={group.itemId + ':' + comparing} group={group} comparing={comparing} first={index === 0} canWrite={canWrite} onCost={onCost} onView={onView} />
+          <ListingGroup key={group.itemId + ':' + comparing} group={group} comparing={comparing} first={index === 0} canWrite={canWrite} direct={direct} onCost={onCost} onView={onView} />
         ))}
       </table>
     </div>
   );
 }
 
-function ListingGroup({ group, comparing, first, canWrite, onCost, onView }: Omit<ListingOffersProps, 'groups'> & { group: OfferGroup; first: boolean }) {
+function ListingGroup({ group, comparing, first, canWrite, direct, onCost, onView }: Omit<ListingOffersProps, 'groups'> & { group: OfferGroup; first: boolean }) {
   const [expanded, setExpanded] = useState(comparing);
   const detailsId = useId();
   const [primary, ...alternatives] = group.rows;
@@ -68,7 +71,7 @@ function ListingGroup({ group, comparing, first, canWrite, onCost, onView }: Omi
         <th scope="rowgroup" rowSpan={rowSpan} className="col-span-2 -mx-3 -mt-3 block bg-white p-3 text-left align-top font-normal dark:bg-slate-900 xl:table-cell xl:m-0">
           <ListingPublication item={primary.item} />
         </th>
-        <OfferCells row={primary} unitCost={group.unitCost} preferred canWrite={canWrite} onCost={() => onCost(group)} onView={onView} />
+        <OfferCells row={primary} unitCost={group.unitCost} preferred canWrite={canWrite} direct={direct} onCost={() => onCost(group)} onView={onView} />
       </tr>
       {hasAlternatives && (
         <tr className="block text-center xl:table-row">
@@ -85,7 +88,7 @@ function ListingGroup({ group, comparing, first, canWrite, onCost, onView }: Omi
       )}
       {expanded && alternatives.map((row, index) => (
         <tr id={`${detailsId}-${index}`} key={`${campaignKey(row.campaign)}:${itemKey(row.item)}`} className="grid grid-cols-2 gap-x-3 gap-y-3 border-t border-slate-200 p-3 dark:border-slate-700 xl:table-row xl:border-t-0 xl:p-0">
-          <OfferCells row={row} unitCost={group.unitCost} canWrite={canWrite} onView={onView} />
+          <OfferCells row={row} unitCost={group.unitCost} canWrite={canWrite} direct={direct} onView={onView} />
         </tr>
       ))}
     </tbody>
@@ -102,9 +105,10 @@ function ListingPublication({ item }: { item: Opportunity }) {
         <p className="text-xs text-slate-600 dark:text-slate-300">#{item.itemId}{item.sku ? ` · SKU ${item.sku}` : ''}</p>
         {item.originalPrice !== null && <p className="text-xs tabular-nums text-slate-600 dark:text-slate-300">Referência <span className="font-semibold text-slate-800 dark:text-slate-100">{money(item.originalPrice)}</span></p>}
         {item.stock !== null && <p className="text-xs text-slate-600 dark:text-slate-300">Estoque {count(item.stock)} un.</p>}
-        {(item.listingType || item.freeShipping || item.listingStatus === 'paused') && (
+        {item.listingStatus === 'paused' && <p className="text-xs font-semibold text-amber-800 dark:text-amber-300">Anúncio pausado</p>}
+        {(item.listingType || item.freeShipping) && (
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            {[item.listingType, item.freeShipping && 'Frete grátis', item.listingStatus === 'paused' && 'Anúncio pausado'].filter(Boolean).join(' · ')}
+            {[item.listingType, item.freeShipping && 'Frete grátis'].filter(Boolean).join(' · ')}
           </p>
         )}
       </div>
@@ -135,16 +139,19 @@ export function PublicationThumb({ url, alt }: { url: string | null; alt: string
   );
 }
 
-function OfferCells({ row, unitCost, preferred = false, canWrite, onCost, onView }: {
+function OfferCells({ row, unitCost, preferred = false, canWrite, direct, onCost, onView }: {
   row: OfferRow;
   unitCost?: number;
   preferred?: boolean;
   canWrite: boolean;
+  direct: ListingOffersProps['direct'];
   onCost?: () => void;
   onView: ListingOffersProps['onView'];
 }) {
   const { campaign, item, rank } = row;
-  const values = pricing(item, undefined, unitCost);
+  const productOnly = unitCost === undefined && item.blingProductCost !== undefined;
+  const costAction = unitCost ? 'Editar custo' : productOnly ? 'Completar custo' : 'Informar custo';
+  const values = promotionEconomics(item, unitCost ?? item.blingProductCost);
   const discountAmount = values.price !== null && item.originalPrice !== null
     ? (Math.round(item.originalPrice * 100) - Math.round(values.price * 100)) / 100 : null;
   const start = item.start ?? campaign.start;
@@ -152,10 +159,14 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, onCost, onView
   const priceIsSuggested = item.suggestedPrice !== null && (item.status === 'candidate' || item.price === null);
   const priceLabel = priceIsSuggested ? 'Sugerido' : item.status === 'candidate' ? 'Proposto' : 'Informado pelo ML';
   const typeName = promotionTypeLabel(campaign.type);
-  const action = item.actions.length === 0 ? 'Ver condições' : canWrite ? 'Gerenciar' : 'Simular';
+  const joinPrice = suggestedJoin(row, unitCost);
+  const key = offerKey(row);
+  const processing = direct.busy?.key === key;
+  const action = item.actions.length === 0 ? 'Ver condições' : 'Ver detalhes';
   const secondaryText = preferred ? 'text-[#385378] dark:text-blue-200' : 'text-slate-600 dark:text-slate-300';
   const cellStyle = cn(tableCell, preferred ? preferredCell : 'xl:border-t xl:border-slate-200 dark:xl:border-slate-700');
-  const reasons = item.blockedReason ? Array.from(new Set([item.blockedReason, ...rank.reasons])) : rank.reasons;
+  const issue = values.contribution != null && values.contribution <= 0 ? 'O repasse não supera o custo.'
+    : item.blockedReason ?? (rank.score === 0 && item.status === 'candidate' ? rank.reasons[0] : null);
 
   return (
     <>
@@ -183,29 +194,48 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, onCost, onView
         <p className={mobileCaption}>Preço da oferta</p>
         <p className="text-[14px] font-semibold leading-snug tabular-nums">{money(values.price)}</p>
         {values.price !== null && <p className={cn('mt-0.5 text-xs', secondaryText)}>{priceLabel}</p>}
+        {values.price !== null && <div className={cn('mt-2 text-xs', secondaryText)}>
+          {values.receivable !== null ? <>
+            <p>A receber (est.)</p>
+            <p className="text-sm font-semibold tabular-nums">{money(values.receivable)}</p>
+          </> : item.payout === undefined ? 'Calculando repasse…' : 'Repasse indisponível'}
+        </div>}
         {item.boosted && <p className={cn('mt-1 text-xs', secondaryText)}>
           {item.boostedPrice ? 'Com desconto extra do ML para o comprador ' + money(item.boostedPrice) : 'Desconto extra do ML para o comprador'}
         </p>}
       </td>
       <td className={cn(cellStyle, 'col-span-2')}>
-        <p className={mobileCaption}>Margem estimada</p>
-        <p className={cn('font-semibold tabular-nums', values.margin !== null && values.margin < 0 && 'text-red-700 dark:text-red-300')}>{percent(values.margin)}</p>
-        {values.contribution !== null && <p className={cn('mt-0.5 text-xs tabular-nums', secondaryText)}>Contribuição {money(values.contribution)}</p>}
-        {onCost && <button type="button" onClick={onCost} className={cn(textAction, '-ml-1.5 mt-0.5')} aria-label={`${unitCost ? 'Editar' : 'Informar'} custo de #${item.itemId}`}>
-          {unitCost ? 'Editar custo' : 'Informar custo'}
+        <p className={mobileCaption}>Custo unitário</p>
+        <p className="font-semibold tabular-nums">{money(unitCost ?? item.blingProductCost ?? null)}</p>
+        {(productOnly || unitCost !== undefined) && <p className={cn('mt-0.5 text-xs', secondaryText)}>
+          {productOnly ? 'Bling' : 'Informado'}
+        </p>}
+        {onCost && <button type="button" onClick={onCost} disabled={!!direct.busy} className={cn(textAction, '-ml-1.5 mt-0.5')} aria-label={`${costAction} de #${item.itemId}`}>
+          {costAction}
         </button>}
       </td>
       <td className={cn(cellStyle, 'col-span-2', preferred && 'xl:rounded-r-md')}>
         <p className={mobileCaption}>Ações</p>
-        {values.contribution != null && values.contribution <= 0
-          ? <p className="text-xs font-semibold text-red-700 dark:text-red-300">Revise o custo e o preço antes de participar</p>
-          : rank.score > 0 && <p className="text-xs font-semibold text-[#1e50a5] dark:text-blue-200">Prioridade {count(rank.score)}</p>}
-        {reasons.length > 0 && <p className={cn('mt-0.5 text-xs leading-relaxed', secondaryText)}>{reasons.join(' · ')}</p>}
-        <Button
-          type="button" size="sm" variant="default"
-          className="mt-2 h-auto min-h-9 max-w-full whitespace-normal bg-[#2468da] py-1.5 text-xs font-semibold text-white hover:bg-[#205ec8] focus-visible:ring-[#2468da] dark:bg-blue-400 dark:text-slate-950 dark:hover:bg-blue-300 dark:focus-visible:ring-blue-400"
-          aria-label={`${action} #${item.itemId} em ${campaign.name}`} onClick={(event) => onView(row, event.currentTarget)}
-        >{action}</Button>
+        {values.contribution !== null && <>
+          <p className={cn('text-sm font-semibold tabular-nums', values.contribution <= 0 && 'text-red-700 dark:text-red-300')}>
+            {money(values.contribution)} · {percent(values.margin)}
+          </p>
+          <p className={cn('text-xs', secondaryText)}>Contribuição estimada</p>
+        </>}
+        {joinPrice !== null &&
+          <Button
+            type="button" size="sm" data-offer={key} disabled={!canWrite || !!direct.busy}
+            className="mt-2 h-auto min-h-9 max-w-full whitespace-normal bg-[#2468da] py-1.5 text-xs font-semibold text-white hover:bg-[#205ec8] focus-visible:ring-[#2468da] dark:bg-blue-400 dark:text-slate-950 dark:hover:bg-blue-300 dark:focus-visible:ring-blue-400"
+            aria-label={`Confirmar adesão de #${item.itemId} em ${campaign.name} por ${money(joinPrice)}`}
+            title={canWrite ? 'Enviar a adesão ao Mercado Livre pelo preço exibido' : 'A confirmação está desativada neste acesso'}
+            onClick={event => void direct.join(row, unitCost, event.currentTarget)}
+          >{processing ? direct.busy?.sending ? 'Enviando…' : 'Conferindo…' : 'Confirmar adesão'}</Button>
+        }
+        {joinPrice === null && issue && <p className={cn('text-xs', secondaryText)}>{issue}</p>}
+        <button
+          type="button" className={cn(textAction, 'block -ml-1.5')} disabled={!!direct.busy}
+          aria-label={`${action} de #${item.itemId} em ${campaign.name}`} onClick={event => onView(row, event.currentTarget)}
+        >{action}</button>
       </td>
     </>
   );

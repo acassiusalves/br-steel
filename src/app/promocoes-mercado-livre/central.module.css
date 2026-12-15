@@ -93,21 +93,20 @@
 .events button:hover, .events button[aria-pressed=true] { box-shadow: inset 0 0 0 2px #11294a; }
 .events span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .events p { grid-column: 1 / -1; color: var(--sub); font-size: .8125rem; padding: 12px; text-align: center; }
-.tools { flex-wrap: wrap; border-bottom: 1px solid var(--line); padding: 8px 0 14px; gap: 16px; }
+.tools { flex-wrap: wrap; padding: 4px 0 16px; gap: 12px 20px; }
+.tools > .search { flex: 1 1 200px; max-width: 360px; min-width: 0; }
 .search { width: 322px; position: relative; }
 .search svg { position: absolute; left: 9px; color: var(--sub); }
 .search input { width: 100%; min-width: 0; padding: 6px 12px 6px 32px; border: 1px solid #0003; border-radius: 22px; background: var(--paper); }
 .search input::placeholder, .modal input::placeholder { color: var(--sub); }
 .total { margin-left: auto; color: var(--sub); }
-.chips { flex-wrap: wrap; margin: 14px 0 18px; gap: 8px; font-size: .8125rem; }
-.chips > button:not(.link), .chips select {
+.chips { flex-wrap: wrap; gap: 8px 20px; font-size: .8125rem; }
+.chips > button {
   display: inline-flex; align-items: center; gap: 4px; min-height: 34px; padding: 5px 12px;
   border: 1px solid #828282; border-radius: 24px; max-width: 100%; overflow-wrap: anywhere; color: var(--ink); background: transparent;
 }
-.chips select { cursor: pointer; }
-.chips option { background: var(--paper); }
-.chips > button:not(.link):not([aria-pressed=false]), .chips select[data-active=true] { color: var(--blue); background: var(--tint); border-color: var(--blue); }
-.chips label { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--sub); cursor: pointer; }
+.chips > button[aria-pressed=true] { color: var(--blue); background: var(--tint); border-color: var(--blue); }
+.chips label { display: flex; align-items: center; gap: 8px; color: var(--sub); cursor: pointer; }
 .progress { flex-wrap: wrap; padding-bottom: 12px; font-size: .8125rem; color: var(--sub); }
 .pager { justify-content: center; flex-wrap: wrap; padding: 16px 0; }
 .notice { overflow-wrap: anywhere; font-size: .84375rem; padding: 12px 16px; }
@@ -144,7 +143,7 @@
   .tasks { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .summary { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 14px; }
   .summary div:nth-child(4) { border: 0; }
-  .tools .link { margin-left: auto; }
+  .tools > .search { max-width: none; }
   .calendar { min-height: 138px; }
 }
 @media (max-width: 720px) {
@@ -165,10 +164,10 @@
   .search input, .modal input, .modal select { font-size: 1rem; }
   .segment { flex-wrap: wrap; max-width: 100%; }
   .segment button { flex: auto; min-height: 40px; padding-inline: 9px; font-size: .8125rem; }
-  .chips > button:not(.link), .chips select, .filterButton, .link, .primary, .dates button { min-height: 40px; }
-  .chips label, .tools .link { margin-left: 0; }
-  .chips label { width: 100%; padding: 6px 0; justify-content: space-between; }
-  .tools { gap: 4px 10px; padding-bottom: 6px; }
+  .chips > button, .filterButton, .link, .primary, .dates button { min-height: 40px; }
+  .tools > .search { flex-basis: 100%; }
+  .tools .chips { order: 1; width: 100%; justify-content: space-between; gap: 6px; }
+  .tools { gap: 4px 10px; padding-bottom: 12px; }
   .modal { padding: 25px 16px 16px; grid-template-columns: minmax(0, 1fr); }
   .modal label { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .comparison > div { grid-template-columns: minmax(0, 1fr) 1.15fr .9fr; font-size: .75rem; }

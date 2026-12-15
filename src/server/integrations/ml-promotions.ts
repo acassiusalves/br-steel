@@ -25,6 +25,11 @@ export type Listing = {
   thumbnail: string | null;
   listingType: string | null;
   freeShipping: boolean | null;
+  categoryId: string | null;
+  listingTypeId: string | null;
+  shippingMode: string | null;
+  logisticType: string | null;
+  condition: string | null;
 };
 export type CampaignOffer = Omit<Opportunity, 'actions' | 'blockedReason'> & {
   flexible: boolean;
@@ -223,13 +228,15 @@ function normalizeListing(value: unknown, seller: PromotionSeller): Listing | nu
     currency: asString(row.currency_id),
     thumbnail: normalizeThumbnail(row.secure_thumbnail) ?? normalizeThumbnail(row.thumbnail),
     listingType: listingTypeId && Object.hasOwn(LISTING_TYPE_MAP, listingTypeId) ? LISTING_TYPE_MAP[listingTypeId] : null,
+    categoryId: asString(row.category_id), listingTypeId, condition: asString(row.condition),
+    shippingMode: asString(asRecord(row.shipping).mode), logisticType: logistic,
     freeShipping: typeof freeShipping === 'boolean' ? freeShipping : null,
   };
 }
 
 const listingAttributes = [
   'id', 'seller_id', 'title', 'family_name', 'seller_custom_field', 'attributes', 'variations',
-  'available_quantity', 'status', 'currency_id', 'secure_thumbnail', 'thumbnail', 'listing_type_id', 'shipping',
+  'available_quantity', 'status', 'currency_id', 'category_id', 'condition', 'secure_thumbnail', 'thumbnail', 'listing_type_id', 'shipping',
 ].join(',');
 const cachedListings = new Map<string, { listing: Listing; expires: number }>();
 const bulkDenied = new Map<string, number>();
@@ -299,6 +306,14 @@ export async function enrichCampaignOffers(seller: PromotionSeller, rows: unknow
   const warnings = listings.size !== ids.length ? [warning] : [];
   if (offers.length !== rows.length) warnings.push('O Mercado Livre retornou registros sem identificação de anúncio válida.');
   return { offers, warnings };
+}
+
+export async function listingForQuote(seller: PromotionSeller, itemId: string) {
+  const cached = cachedListings.get(`${seller.sellerId}/${itemId}`);
+  if (cached && cached.expires > Date.now()) return cached.listing;
+  const listing = await requirePromotionListing(seller, itemId);
+  rememberListing(seller, listing);
+  return listing;
 }
 
 export async function requirePromotionListing(seller: PromotionSeller, itemId: string) {
