@@ -10,12 +10,12 @@ import { campaignKey, count, dateTime, itemKey, money, percent, statusLabel } fr
 import type { OfferGroup, OfferRow } from './promotion-view';
 
 const columns = [
-  { name: 'Publicação', width: 'w-[25%]' },
+  { name: 'Anúncio', width: 'w-[25%]' },
   { name: 'Promoção', width: 'w-[18%]' },
   { name: 'Desconto', width: 'w-[12%]' },
   { name: 'Preço da oferta', width: 'w-[12%]' },
   { name: 'Margem estimada', width: 'w-[13%]' },
-  { name: 'Tarefas e recomendações', width: 'w-[20%]' },
+  { name: 'Ações', width: 'w-[20%]' },
 ];
 
 const textAction = 'inline-flex min-h-9 max-w-full items-center gap-1 rounded px-1.5 text-left text-xs font-semibold text-[#205ec8] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2468da] focus-visible:ring-offset-2 dark:text-blue-300 dark:focus-visible:ring-offset-slate-900';
@@ -35,7 +35,7 @@ export default function ListingOffers({ groups, comparing, canWrite, onCost, onV
   return (
     <div className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
       <table className="block w-full text-left text-[13px] text-slate-900 dark:text-slate-100 xl:table xl:table-fixed xl:border-separate xl:border-spacing-0">
-        <caption className="sr-only">Promoções por publicação</caption>
+        <caption className="sr-only">Promoções por anúncio</caption>
         <colgroup className="hidden xl:table-column-group">
           {columns.map((column) => <col key={column.name} className={column.width} />)}
         </colgroup>
@@ -77,7 +77,7 @@ function ListingGroup({ group, comparing, first, canWrite, onCost, onView }: Omi
               type="button" aria-expanded={expanded} aria-controls={expanded ? alternatives.map((_, index) => `${detailsId}-${index}`).join(' ') : undefined}
               className={cn(textAction, 'justify-center text-center')} onClick={() => setExpanded((visible) => !visible)}
             >
-              {expanded ? 'Recolher promoções' : `Conferir mais promoções (${count(alternatives.length)})`}
+              {expanded ? 'Recolher ofertas' : `Ver mais ofertas (${count(alternatives.length)})`}
               {expanded ? <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0" /> : <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0" />}
             </button>
           </td>
@@ -96,7 +96,7 @@ function ListingPublication({ item }: { item: Opportunity }) {
   const thumbnail = safeThumbnail(item.thumbnail);
   return (
     <div className="flex min-w-0 items-start gap-3">
-      <PublicationThumb key={thumbnail} url={thumbnail} alt={item.title || `Publicação #${item.itemId}`} />
+      <PublicationThumb key={thumbnail} url={thumbnail} alt={item.title || `Anúncio #${item.itemId}`} />
       <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
         <p className="text-[14px] font-semibold leading-snug">{item.title || `#${item.itemId}`}</p>
         <p className="text-xs text-slate-600 dark:text-slate-300">#{item.itemId}{item.sku ? ` · SKU ${item.sku}` : ''}</p>
@@ -196,7 +196,7 @@ function OfferCells({ row, unitCost, preferred = false, canWrite, onCost, onView
         </button>}
       </td>
       <td className={cn(cellStyle, 'col-span-2', preferred && 'xl:rounded-r-md')}>
-        <p className={mobileCaption}>Tarefas e recomendações</p>
+        <p className={mobileCaption}>Ações</p>
         {values.contribution != null && values.contribution <= 0
           ? <p className="text-xs font-semibold text-red-700 dark:text-red-300">Revise o custo e o preço antes de participar</p>
           : rank.score > 0 && <p className="text-xs font-semibold text-[#1e50a5] dark:text-blue-200">Prioridade {count(rank.score)}</p>}
