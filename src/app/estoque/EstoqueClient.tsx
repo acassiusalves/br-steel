@@ -1,426 +1,206 @@
 'use client';
-
-import * as React from 'react';
-import { Search, Download, RefreshCw, Package, AlertTriangle, CheckCircle, AlertCircle, Info, BellRing, ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight } from 'lucide-react';
-import DashboardLayout from '@/components/dashboard-layout';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
+import { useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { classNames, type ItemClass } from '@/lib/finished/classification';
+import type { Overview } from '@/lib/finished/model';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-  DialogTrigger,
-} from "@/components/ui/dialog";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Skeleton } from '@/components/ui/skeleton';
-import { fetchAllOperationPages, subscribeOperation, notifyOperationsChanged } from '@/lib/operation-client';
-import type { OperationResult } from '@/types/operations';
+import { fetchAllOperationPages, subscribeOperation } from '@/lib/operation-client';
 import type { ProductStock } from '@/types/product-stock';
-import { useToast } from '@/hooks/use-toast';
-import { ScrollArea } from '@/components/ui/scroll-area';
+import { field, date } from './acabados/controls';
+import { Pager } from './acabados/Pager';
+import { Metrics } from './acabados/Metrics';
 
-export default function EstoqueClient() {
-  const [stockData, setStockData] = React.useState<ProductStock[]>([]);
-  const [filteredData, setFilteredData] = React.useState<ProductStock[]>([]);
-  const [isLoading, setIsLoading] = React.useState(true);
-  const [searchTerm, setSearchTerm] = React.useState('');
-  const [statusFilter, setStatusFilter] = React.useState('all');
-  const [error, setError] = React.useState<string | null>(null);
-  const [metadata, setMetadata] = React.useState<OperationResult<ProductStock[]> | null>(null);
-  const [isAlertsModalOpen, setIsAlertsModalOpen] = React.useState(false);
-  
-  // Pagination State
-  const [currentPage, setCurrentPage] = React.useState(1);
-  const [rowsPerPage, setRowsPerPage] = React.useState(10);
-  
-  const { toast } = useToast();
-
-  React.useEffect(() => subscribeOperation(async () => {
-    let metadata: OperationResult<ProductStock[]> | null = null;
-    const rows = await fetchAllOperationPages<ProductStock>('/api/operations/stock', page => {
-      metadata = metadata ? { ...page, warnings: [...new Set([...metadata.warnings, ...page.warnings])] } : page;
-    });
-    return { rows, metadata };
-  }, result => {
-    setStockData(result.rows); setMetadata(result.metadata); setError(null); setIsLoading(false);
-  }, error => { setStockData([]); setFilteredData([]); setMetadata(null); setError(error.message); setIsLoading(false); }), []);
-
-  React.useEffect(() => {
-    let filtered = stockData;
-
-    if (searchTerm) {
-      filtered = filtered.filter(item => 
-        item.produto.nome.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        item.produto.codigo.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-    }
-
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(item => {
-        switch (statusFilter) {
-          case 'out-of-stock':
-            return item.saldoVirtualTotal !== null && item.saldoVirtualTotal <= 0;
-          case 'low-stock':
-            return item.saldoVirtualTotal !== null && item.saldoVirtualTotal > 0 && item.saldoVirtualTotal < 10;
-          case 'in-stock':
-            return item.saldoVirtualTotal !== null && item.saldoVirtualTotal >= 10;
-          default:
-            return true;
-        }
-      });
-    }
-
-    setFilteredData(filtered);
-
-  }, [stockData, searchTerm, statusFilter]);
-  
-  React.useEffect(() => { setCurrentPage(1); }, [searchTerm, statusFilter, rowsPerPage]);
-
-  // Pagination Logic
-  const totalPages = Math.max(1, Math.ceil(filteredData.length / rowsPerPage));
-  const paginatedData = filteredData.slice(
-    (currentPage - 1) * rowsPerPage,
-    currentPage * rowsPerPage
+type Row = ProductStock & {
+  status?: string;
+  locations?: { id: number; name: string; physical: number | null; virtual: number | null }[];
+};
+export default function EstoqueClient({ overview }: { overview: Overview }) {
+  const params = useSearchParams();
+  const category = params.get('classe') ?? '';
+  const changeCategory = (value: string) => {
+    const q = new URLSearchParams(params);
+    if (value) q.set('classe', value);
+    else q.delete('classe');
+    window.history.replaceState(null, '', '?' + q);
+  };
+  const [data, setData] = useState<{ rows: Row[]; warnings: string[] }>();
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('Ativo'),
+    [deposit, setDeposit] = useState(''),
+    [level, setLevel] = useState(''),
+    [term, search] = useState('');
+  const [page, setPage] = useState(1),
+    [size, setSize] = useState(25);
+  useEffect(
+    () =>
+      subscribeOperation(
+        async () => {
+          const warnings = new Set<string>();
+          const rows = await fetchAllOperationPages<Row>('/api/operations/stock', (p) =>
+            p.warnings.forEach((w) => warnings.add(w)),
+          );
+          return { rows, warnings: [...warnings] };
+        },
+        (result) => {
+          setData(result);
+          setError('');
+        },
+        (e) => {
+          setData(undefined);
+          setError(e.message);
+        },
+      ),
+    [],
   );
-
-
-  const StockStatusBadge = ({ virtual }: { virtual: number | null }) => {
-    if (virtual === null) return <Badge variant="outline">Não informado</Badge>;
-    if (virtual <= 0) {
-      return (
-        <Badge variant="destructive" className="flex items-center gap-1 whitespace-nowrap">
-          <AlertTriangle className="w-3 h-3" />
-          Esgotado
-        </Badge>
-      );
-    }
-    if (virtual < 10) {
-      return (
-        <Badge variant="secondary" className="bg-yellow-500 text-black flex items-center gap-1 whitespace-nowrap">
-          <AlertTriangle className="w-3 h-3" />
-          Estoque Baixo
-        </Badge>
-      );
-    }
-    return (
-      <Badge variant="default" className="bg-green-600 flex items-center gap-1 whitespace-nowrap">
-        <CheckCircle className="w-3 h-3" />
-        Em Estoque
-      </Badge>
-    );
-  };
-
-  const getStockStats = () => {
-    const total = stockData.length;
-    const outOfStock = stockData.filter(item => item.saldoVirtualTotal !== null && item.saldoVirtualTotal <= 0).length;
-    const lowStock = stockData.filter(item => item.saldoVirtualTotal !== null && item.saldoVirtualTotal > 0 && item.saldoVirtualTotal < 10).length;
-    const inStock = stockData.filter(item => item.saldoVirtualTotal !== null && item.saldoVirtualTotal >= 10).length;
-
-    return { total, outOfStock, lowStock, inStock };
-  };
-
-  const stats = getStockStats();
-
-  const handleRefresh = notifyOperationsChanged;
-
+  useEffect(() => setPage(1), [status, level, term, deposit, size, category]);
+  if (error) return <p role="alert">{error}</p>;
+  if (!data) return <p role="status">Consultando saldos…</p>;
+  const locations = new Map<number, string>();
+  for (const row of data.rows) for (const d of row.locations ?? []) locations.set(d.id, d.name);
+  const catalog = new Map(overview.catalog.map((item) => [item.id, item]));
+  const rows = data.rows.flatMap((r) => {
+    const item = catalog.get(r.produto.id);
+    const classification: ItemClass = item?.sku === r.produto.codigo ? item.classification ?? 'unknown' : 'unknown';
+    if (category && classification !== category) return [];
+    if (status && r.status && r.status !== status) return [];
+    if (
+      ![r.produto.codigo, r.produto.id, r.produto.nome].join(' ').toLowerCase().includes(term.toLowerCase().trim())
+    )
+      return [];
+    const local = r.locations?.find((d) => String(d.id) === deposit);
+    const physical = deposit ? (local?.physical ?? null) : r.saldoFisicoTotal;
+    const virtual = deposit ? (local?.virtual ?? null) : r.saldoVirtualTotal;
+    const label =
+      virtual == null
+        ? 'Não informado'
+        : virtual <= 0
+          ? 'Esgotado'
+          : virtual < 10
+            ? 'Estoque baixo'
+            : 'Em estoque';
+    return level && label !== level ? [] : [{ r, physical, virtual, label, classification }];
+  });
+  const count = (s: string) => rows.filter((r) => r.label === s).length;
+  const current = Math.max(1, Math.min(page, Math.ceil(rows.length / size)));
   return (
-    <DashboardLayout>
-      <div className="flex-1 space-y-6 p-4 pt-6 md:p-8">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-          <div>
-            <h2 className="text-3xl font-bold tracking-tight">Gestão de Estoque</h2>
-            <p className="text-muted-foreground">
-              Visualize e gerencie os níveis de estoque dos seus produtos em tempo real.
-            </p>
+    <div className="space-y-6">
+      <Metrics
+        values={[
+          ['Itens', rows.length, 'Registros filtrados'],
+          ['Em estoque', count('Em estoque'), '10 ou mais unidades virtuais'],
+          ['Estoque baixo', count('Estoque baixo'), 'Menos de 10 unidades disponíveis'],
+          ['Esgotado', count('Esgotado'), 'Saldo virtual zero ou negativo'],
+        ]}
+      />
+      <section className="ops-panel overflow-hidden">
+        <div className="space-y-3 p-5">
+          <h2 className="text-2xl font-semibold tracking-tight">Saldos do Bling</h2>
+          {!overview.ledger && <p role="alert">Classificações locais indisponíveis. Atualize o estoque antes de usar o filtro.</p>}
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Classificação">
+            {[['', 'Todos os itens'], ['product', 'Produtos'], ['supply', 'Insumos'], ['unknown', 'Sem classificação']].map(([value, title]) => (
+              <button type="button" key={value} aria-pressed={value === category}
+                onClick={() => changeCategory(value)}
+                className="rounded-md border px-3 py-2 text-sm font-medium aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+                {title}
+              </button>
+            ))}
           </div>
-          <div className="flex items-center gap-2">
-            <Button onClick={handleRefresh} disabled={isLoading} variant="outline">
-              <RefreshCw className={`w-4 h-4 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
-              Atualizar
-            </Button>
-            <Dialog open={isAlertsModalOpen} onOpenChange={setIsAlertsModalOpen}>
-              <DialogTrigger asChild>
-                <Button variant="outline">
-                  <BellRing className="w-4 h-4 mr-2" />
-                  Alertas
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="sm:max-w-lg">
-                <DialogHeader>
-                  <DialogTitle>Configurar Alertas de Estoque Mínimo</DialogTitle>
-                  <DialogDescription>
-                    Defina a quantidade mínima para cada produto para ser notificado quando o estoque estiver baixo.
-                  </DialogDescription>
-                </DialogHeader>
-                <ScrollArea className="max-h-[50vh] pr-4">
-                  <div className="space-y-4 py-4">
-                    {stockData.length > 0 ? (
-                      stockData.map((item) => (
-                        <div key={item.produto.codigo} className="grid grid-cols-3 items-center gap-4">
-                          <Label htmlFor={`alert-${item.produto.id}`} className="col-span-2 truncate" title={item.produto.nome}>
-                            {item.produto.nome}
-                          </Label>
-                          <Input
-                            id={`alert-${item.produto.id}`}
-                            type="number"
-                            placeholder="Qtd."
-                            className="col-span-1"
-                            // Você pode gerenciar o estado desses inputs aqui
-                          />
-                        </div>
-                      ))
-                    ) : (
-                      <p className="text-sm text-center text-muted-foreground">
-                        {isLoading ? "Carregando produtos..." : "Nenhum produto para configurar."}
-                      </p>
-                    )}
-                  </div>
-                </ScrollArea>
-                <DialogFooter>
-                  <Button onClick={() => setIsAlertsModalOpen(false)} type="submit">Salvar Configurações</Button>
-                </DialogFooter>
-              </DialogContent>
-            </Dialog>
+          {category === 'supply' && <p className="text-sm">Somente insumos classificados no BR Steel. O saldo local de Insumos é independente.</p>}
+          <p className="text-sm text-muted-foreground">
+            {data.warnings.join(' ') || 'Saldo físico e virtual por produto, separado das entradas locais.'}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Input
+              className="sm:w-72"
+              value={term}
+              onChange={(e) => search(e.target.value)}
+              placeholder="Buscar produto, SKU ou ID"
+            />
+            {data.rows.some((r) => r.status) && (
+              <select
+                className={field + ' sm:w-auto'}
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                aria-label="Cadastro"
+              >
+                <option value="">Todos os cadastros</option>
+                {['Ativo', 'Inativo', 'Excluído'].map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            )}
+            {!!locations.size && (
+              <select
+                className={field + ' sm:w-auto'}
+                aria-label="Depósito"
+                value={deposit}
+                onChange={(e) => setDeposit(e.target.value)}
+              >
+                <option value="">Todos os depósitos</option>
+                {[...locations].map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              className={field + ' sm:w-auto'}
+              aria-label="Disponibilidade"
+              value={level}
+              onChange={(e) => setLevel(e.target.value)}
+            >
+              <option value="">Todos os saldos</option>
+              {['Em estoque', 'Estoque baixo', 'Esgotado', 'Não informado'].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+            <select
+              className={field + ' sm:w-auto'}
+              aria-label="Linhas por página"
+              value={size}
+              onChange={(e) => setSize(+e.target.value)}
+            >
+              {[10, 25, 50, 100].map((n) => (
+                <option value={n} key={n}>
+                  {n} por página
+                </option>
+              ))}
+            </select>
           </div>
         </div>
-
-        {error && (
-          <Alert variant="destructive">
-            <AlertCircle className="h-4 w-4" />
-            <AlertDescription>
-              {error}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        {metadata && <p className="text-sm text-muted-foreground">Fonte: {metadata.source} · Consulta: {new Date(metadata.asOf).toLocaleString('pt-BR')} {metadata.warnings.join(' ')}</p>}
-        {stockData.some(item => item.saldoVirtualTotal === null) && <p className="text-sm">Há produtos com estoque não informado; eles não entram nos indicadores de disponibilidade.</p>}
-
-        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Total de Produtos</CardTitle>
-              <Package className="h-4 w-4 text-muted-foreground" />
-            </CardHeader>
-            <CardContent>
-              {isLoading ? <Skeleton className="h-8 w-1/2" /> : <div className="text-2xl font-bold">{stats.total}</div>}
-              <p className="text-xs text-muted-foreground">
-                SKUs únicos cadastrados
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Em Estoque</CardTitle>
-              <CheckCircle className="h-4 w-4 text-green-500" />
-            </CardHeader>
-            <CardContent>
-              {isLoading ? <Skeleton className="h-8 w-1/2" /> : <div className="text-2xl font-bold text-green-600">{stats.inStock}</div>}
-              <p className="text-xs text-muted-foreground">
-                Estoque adequado (≥10 unidades)
-              </p>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Estoque Baixo</CardTitle>
-              <AlertTriangle className="h-4 w-4 text-yellow-500" />
-            </CardHeader>
-            <CardContent>
-              {isLoading ? <Skeleton className="h-8 w-1/2" /> : <div className="text-2xl font-bold text-yellow-600">{stats.lowStock}</div>}
-              <p className="text-xs text-muted-foreground">
-                Atenção necessária (1 a 9 unidades)
-              </p>
-            </CardContent>
-          </Card>
-
-           <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium">Esgotado</CardTitle>
-              <AlertTriangle className="h-4 w-4 text-red-500" />
-            </CardHeader>
-            <CardContent>
-              {isLoading ? <Skeleton className="h-8 w-1/2" /> : <div className="text-2xl font-bold text-red-600">{stats.outOfStock}</div>}
-              <p className="text-xs text-muted-foreground">
-                Itens sem estoque virtual
-              </p>
-            </CardContent>
-          </Card>
+        <div className="overflow-auto">
+          <table className="ops-grid">
+            <thead>
+              <tr>
+                {['Item', 'Classificação', 'SKU', 'Físico', 'Virtual', 'Situação', 'Última leitura'].map((c) => (
+                  <th key={c}>{c}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {!rows.length && <tr><td colSpan={7} className="py-8 text-center text-muted-foreground">Nenhum item com esses filtros.</td></tr>}
+              {rows.slice((current - 1) * size, current * size).map(({ r, physical, virtual, label, classification }) => (
+                <tr key={r.produto.id + '-' + r.produto.codigo}>
+                  <td className="min-w-56 max-w-sm">
+                    {r.produto.nome}
+                    <small>
+                      ID {r.produto.id} · {r.status ?? r.source}
+                    </small>
+                  </td>
+                  <td>{classNames[classification]}</td>
+                  <td>{r.produto.codigo}</td>
+                  <td>{physical ?? '—'}</td>
+                  <td className="font-semibold">{virtual ?? '—'}</td>
+                  <td className="whitespace-nowrap">{label}</td>
+                  <td>{date(r.asOf)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-
-        <Card>
-          <CardHeader>
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-              <div>
-                <CardTitle>Níveis de Estoque por SKU</CardTitle>
-                <p className="text-muted-foreground mt-1 text-sm">
-                  A lista abaixo mostra o saldo de estoque consolidado de todos os depósitos.
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <div className="relative">
-                  <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                  <Input 
-                    placeholder="Buscar por SKU ou nome..." 
-                    className="pl-8 w-full md:w-64"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                  />
-                </div>
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
-                  <SelectTrigger className="w-full md:w-[180px]">
-                    <SelectValue placeholder="Filtrar por status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">Todos os Status</SelectItem>
-                    <SelectItem value="in-stock">Em Estoque</SelectItem>
-                    <SelectItem value="low-stock">Estoque Baixo</SelectItem>
-                    <SelectItem value="out-of-stock">Esgotado</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>SKU</TableHead>
-                  <TableHead>Descrição do Produto</TableHead>
-                  <TableHead className="text-right">Estoque Físico Total</TableHead>
-                  <TableHead className="text-right">Estoque Virtual Total</TableHead>
-                  <TableHead>Status</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {isLoading ? (
-                  Array.from({ length: 5 }).map((_, index) => (
-                    <TableRow key={index}>
-                      <TableCell><Skeleton className="h-5 w-24" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-64" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-20 ml-auto" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-20 ml-auto" /></TableCell>
-                      <TableCell><Skeleton className="h-6 w-24" /></TableCell>
-                    </TableRow>
-                  ))
-                ) : paginatedData.length > 0 ? (
-                    paginatedData.map((item) => (
-                        <TableRow key={item.produto.codigo}>
-                            <TableCell className="font-medium">{item.produto.codigo}</TableCell>
-                            <TableCell>{item.produto.nome}<span className="block text-xs text-muted-foreground">{item.source} · {new Date(item.asOf).toLocaleString('pt-BR')}</span></TableCell>
-                            <TableCell className="text-right font-bold">{item.saldoFisicoTotal ?? 'Não informado'}</TableCell>
-                            <TableCell className="text-right font-bold">{item.saldoVirtualTotal ?? 'Não informado'}</TableCell>
-                            <TableCell>
-                                <StockStatusBadge 
-                                    virtual={item.saldoVirtualTotal} 
-                                />
-                            </TableCell>
-                        </TableRow>
-                    ))
-                ) : (
-                  <TableRow>
-                    <TableCell colSpan={5} className="h-24 text-center">
-                      Nenhum produto encontrado.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-          <CardFooter className="flex items-center justify-between">
-            <div className="text-sm text-muted-foreground">
-              Total de {filteredData.length} produtos.
-            </div>
-            <div className="flex items-center space-x-6 lg:space-x-8">
-              <div className="flex items-center space-x-2">
-                <p className="text-sm font-medium">Itens por página</p>
-                <Select
-                  value={`${rowsPerPage}`}
-                  onValueChange={(value) => {
-                    setRowsPerPage(Number(value))
-                    setCurrentPage(1)
-                  }}
-                >
-                  <SelectTrigger className="h-8 w-[70px]">
-                    <SelectValue placeholder={rowsPerPage} />
-                  </SelectTrigger>
-                  <SelectContent side="top">
-                    {[10, 20, 30, 40, 50].map((pageSize) => (
-                      <SelectItem key={pageSize} value={`${pageSize}`}>
-                        {pageSize}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="flex w-[100px] items-center justify-center text-sm font-medium">
-                Página {currentPage} de {totalPages}
-              </div>
-              <div className="flex items-center space-x-2">
-                <Button
-                  variant="outline"
-                  className="hidden h-8 w-8 p-0 lg:flex"
-                  onClick={() => setCurrentPage(1)}
-                  disabled={currentPage === 1}
-                >
-                  <span className="sr-only">Go to first page</span>
-                  <ChevronsLeft className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="outline"
-                  className="h-8 w-8 p-0"
-                  onClick={() => setCurrentPage(currentPage - 1)}
-                  disabled={currentPage === 1}
-                >
-                  <span className="sr-only">Go to previous page</span>
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="outline"
-                  className="h-8 w-8 p-0"
-                  onClick={() => setCurrentPage(currentPage + 1)}
-                  disabled={currentPage === totalPages}
-                >
-                  <span className="sr-only">Go to next page</span>
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="outline"
-                  className="hidden h-8 w-8 p-0 lg:flex"
-                  onClick={() => setCurrentPage(totalPages)}
-                  disabled={currentPage === totalPages}
-                >
-                  <span className="sr-only">Go to last page</span>
-                  <ChevronsRight className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          </CardFooter>
-        </Card>
-      </div>
-    </DashboardLayout>
+        <Pager page={current} total={rows.length} size={size} set={setPage} />
+      </section>
+    </div>
   );
 }

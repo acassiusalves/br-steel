@@ -1,4 +1,5 @@
 import 'server-only';
+import { catalogFromRows } from '@/server/integrations/finished-bling';
 import { z } from 'zod';
 import { FieldValue } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase-admin';
@@ -8,7 +9,7 @@ import type { AccessContext } from '@/server/access/types';
 import { stockReadRepository } from '@/server/persistence/stock';
 import type { StockReadRepository } from '@/server/persistence/stock-contract';
 import { documentIdSchema, pageInputSchema, requireOperation, result, OperationError } from './common';
-let cached: { data: ProductStock[]; asOf: string; expiresAt: number; version: number } | null = null;
+let cached: { catalog: ReturnType<typeof catalogFromRows>; data: ProductStock[]; asOf: string; expiresAt: number; version: number } | null = null;
 let loading: Promise<void> | null = null;
 
 /**
@@ -67,7 +68,7 @@ export async function readStockSnapshot() {
         if (!Array.isArray(raw)) throw new Error('Invalid provider data');
         const asOf = new Date().toISOString(); const data = raw.map(item => normalize(item, asOf)).filter((item): item is ProductStock => item !== null);
         if (raw.length && !data.length) throw new Error('Simulated provider data rejected');
-        cached = { data, asOf, expiresAt: Date.now() + 300000, version };
+        cached = { catalog: catalogFromRows(raw), data, asOf, expiresAt: Date.now() + 300000, version };
       })();
       await loading;
     } catch { failed = true; } finally { loading = null; }
@@ -113,4 +114,18 @@ export async function refreshProductionSku(context: AccessContext, sku: string) 
   if (!normalized || normalized.produto.codigo !== sku) throw new OperationError('UNAVAILABLE', 'Saldo indisponível.', 503);
   await invalidateProductStockCache();
   return result({ stockLevel: normalized.saldoVirtualTotal, stockMin: normalized.stockMin, stockMax: normalized.stockMax }, 'bling');
+}
+
+// Somente para a projeção web autorizada de produtos. O snapshot comum nunca contém custos.
+export async function readFinishedCatalog(includeCost: boolean) {
+  const snapshot = await readStockSnapshot();
+  const stock = new Map(snapshot.data.map(row => [row.produto.codigo, row]));
+  const catalog = (cached?.catalog ?? []).map(item => {
+    const row = stock.get(item.sku);
+    const reliable = !item.conflict && row?.produto.id === item.id;
+    return { ...item, cost: includeCost ? item.cost : undefined,
+      physical: reliable ? row.saldoFisicoTotal : null, virtual: reliable ? row.saldoVirtualTotal : null,
+      asOf: row?.virtualAsOf || item.asOf, physicalAsOf: row?.physicalAsOf ?? null, source: row?.source };
+  });
+  return {catalog, warnings: snapshot.warnings};
 }

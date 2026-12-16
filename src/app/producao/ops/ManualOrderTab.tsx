@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { MaterialNeeds } from './MaterialNeeds';
 import { Loader2, Plus } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import type { OrderKind } from '@/lib/pcp/op-generator';
@@ -35,7 +36,7 @@ export default function ManualOrderTab({ onCreated }: { onCreated: () => void })
   const term = search.trim().toLowerCase();
   const matches = term ? (products ?? []).filter(p => p.sku.toLowerCase().includes(term) || p.name.toLowerCase().includes(term)).slice(0, 20) : [];
   const amount = Number(quantity.replace(',', '.'));
-  const valid = product && Number.isFinite(amount) && amount > 0;
+  const valid = product && Number.isFinite(amount) && amount >= 0.00001 && amount <= 1_000_000;
 
   const create = async () => {
     if (!product || !valid) return;
@@ -86,7 +87,7 @@ export default function ManualOrderTab({ onCreated }: { onCreated: () => void })
             <div className="flex gap-1">{(['semanal', 'corte'] as OrderKind[]).map(k => (
               <Button key={k} type="button" size="sm" variant={kind === k ? 'default' : 'outline'} onClick={() => setKind(k)}>{KIND_LABEL[k]}</Button>))}</div></div>
           <div className="space-y-1"><Label htmlFor="manual-qty">Quantidade</Label>
-            <Input id="manual-qty" className="w-32" type="number" min={1} value={quantity} onChange={e => setQuantity(e.target.value)} /></div>
+            <Input id="manual-qty" className="w-32" type="number" min="0.00001" step="0.00001" max="1000000" value={quantity} onChange={e => setQuantity(e.target.value)} /></div>
           <label className="flex items-center gap-2 pb-2 text-sm"><input type="checkbox" checked={urgent} onChange={e => setUrgent(e.target.checked)} />Urgente</label>
         </div>
         {product && kind === 'corte' && product.partCount > 0 && (
@@ -94,6 +95,8 @@ export default function ManualOrderTab({ onCreated }: { onCreated: () => void })
         )}
         <div className="space-y-1"><Label htmlFor="manual-notes">Observação</Label>
           <Textarea id="manual-notes" rows={2} maxLength={2000} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Opcional: motivo, prazo" /></div>
+        {product && valid && <MaterialNeeds query={{ scope: 'preview', cut: kind === 'corte',
+          items: [{ sku: product.sku, sheetId: product.sheetId, quantity: amount }] }} />}
         <div className="flex justify-end">
           <Button onClick={create} disabled={!valid || busy}>{busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Plus className="mr-1 h-4 w-4" />}Gerar OP</Button>
         </div>

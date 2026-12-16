@@ -218,3 +218,25 @@ export async function blingGetPaged(baseUrl: string) {
     console.log(`📄 [PAGINAÇÃO] Concluído! Total de ${allData.length} itens em ${page} página(s)`);
     return allData;
 }
+
+// Uma única tentativa, sempre depois da reserva persistente do lote. Uma resposta
+// desconhecida deve ser conciliada no ERP e nunca passa pelo retry do leitor.
+export async function sendFinishedEntry(input: {account:string;product:number;deposit:number;quantity:number;code:string;cost?:number}) {
+  if (process.env.FIRESTORE_EMULATOR_HOST || process.env.BRSTEEL_FINISHED_ENTRY !== 'enabled'
+      || !process.env.BRSTEEL_BLING_ACCOUNT_ID || process.env.BRSTEEL_BLING_ACCOUNT_ID !== input.account) {
+    throw new Error('Envio indisponível.');
+  }
+  await requestQueue.waitForTurn();
+  const { accessToken, expiresAt } = await getFullBlingCredentials();
+  if (!accessToken || (expiresAt && expiresAt <= Date.now())) throw new Error('Conta indisponível.');
+  const response = await fetch('https://api.bling.com.br/Api/v3/estoques', {
+    method:'POST', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(15000),
+    headers:{Authorization:'Bearer '+accessToken, 'Content-Type':'application/json', Accept:'application/json'},
+    body:JSON.stringify({produto:{id:input.product},deposito:{id:input.deposit},operacao:'E',quantidade:input.quantity,
+      custo:input.cost,observacoes:'BR Steel • lote '+input.code}),
+  });
+  const body=await response.json();
+  const id=Number(body?.data?.id);
+  if(!response.ok || !Number.isSafeInteger(id) || id<=0) throw new Error('Resposta sem confirmação.');
+  return String(id);
+}

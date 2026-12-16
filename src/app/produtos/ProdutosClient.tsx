@@ -1,13 +1,23 @@
 "use client";
 
 import * as React from "react";
+import { Classify } from "./Classification";
+import {PickingLinks} from './PickingLinks';
+import {ProductGrid} from './ProductGrid';
+import {ProductsPagination} from './products-pagination'
+import {Popover,PopoverContent,PopoverTrigger} from '@/components/ui-v2/popover'
+import {useRouter} from 'next/navigation'
+import {FileDown,Ellipsis as MoreIcon} from 'lucide-react'
+import {DropdownMenu,DropdownMenuContent,DropdownMenuItem,DropdownMenuTrigger} from '@/components/ui-v2/dropdown-menu';
+import { useSearchParams } from "next/navigation";
+import { useOperations, combinedCatalog, createIndex, exportRows } from "./operational-catalog";
+
 import {
   AlertCircle,
-  ArrowUpDown,
+  Filter, PlusCircle, Rows3, Layers,
   Boxes,
   CheckCircle2,
-  Eye,
-  FileText,
+
   FilterX,
   Link2,
   ListChecks,
@@ -16,7 +26,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
+
   Trash2,
   TriangleAlert,
   WandSparkles,
@@ -30,9 +40,9 @@ import {
   saveBrSteelProductKitComposition,
 } from "@/app/actions";
 import DashboardLayout from "@/components/dashboard-layout";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription } from "@/components/ui-v2/alert";
+import { Badge } from "@/components/ui-v2/badge";
+import { Button } from "@/components/ui-v2/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Dialog,
@@ -41,17 +51,17 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+} from "@/components/ui-v2/dialog";
+import { Input } from "@/components/ui-v2/input";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select";
+} from "@/components/ui-v2/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui-v2/tabs";
 import {
   Table,
   TableBody,
@@ -59,8 +69,8 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-} from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
+} from "@/components/ui-v2/table";
+import { Textarea } from "@/components/ui-v2/textarea";
 import type { BrSteelProduct, BrSteelProductsSheetResult, ProductQualityStatus } from "@/types/brsteel-product";
 
 type AssociationOverview = Awaited<ReturnType<typeof getBrSteelProductAssociationsOverview>>;
@@ -74,7 +84,7 @@ type KitComponentDraft = {
 };
 
 const ALL = "all";
-const PAGE_SIZE = 12;
+const PAGE_SIZE = 50;
 
 const qualityMeta: Record<ProductQualityStatus, { label: string; className: string; icon: React.ElementType }> = {
   complete: {
@@ -94,7 +104,7 @@ const qualityMeta: Record<ProductQualityStatus, { label: string; className: stri
   },
 };
 
-type SortMode = "sku" | "quality" | "type" | "weight";
+type SortMode = "sku" | "quality" | "type" | "weight" | "group";
 
 const unmatchedReviewFilterLabels: Record<UnmatchedReviewFilter, string> = {
   all: "Todos",
@@ -110,7 +120,7 @@ const unmatchedReviewStatusClassNames: Record<UnmatchedReviewStatus, string> = {
   kit_configured: "border-teal-200 bg-teal-50 text-teal-700",
   safe_match: "border-emerald-200 bg-emerald-50 text-emerald-700",
   kit_combo: "border-amber-200 bg-amber-50 text-amber-700",
-  needs_review: "border-blue-200 bg-blue-50 text-blue-700",
+  needs_review: "border-primary/25 bg-accent text-accent-foreground",
   no_suggestion: "border-zinc-200 bg-zinc-50 text-zinc-700",
   without_sku: "border-red-200 bg-red-50 text-red-700",
 };
@@ -172,33 +182,6 @@ function QualityBadge({ status, score }: { status: ProductQualityStatus; score: 
   );
 }
 
-function StatCard({
-  title,
-  value,
-  description,
-  icon: Icon,
-  isLoading,
-}: {
-  title: string;
-  value: string;
-  description: string;
-  icon: React.ElementType;
-  isLoading: boolean;
-}) {
-  return (
-    <Card>
-      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-        <CardTitle className="text-sm font-medium">{title}</CardTitle>
-        <Icon className="h-4 w-4 text-muted-foreground" />
-      </CardHeader>
-      <CardContent>
-        {isLoading ? <Skeleton className="h-8 w-20" /> : <div className="text-2xl font-bold">{value}</div>}
-        <p className="text-xs text-muted-foreground">{description}</p>
-      </CardContent>
-    </Card>
-  );
-}
-
 function DetailItem({ label, value }: { label: string; value?: React.ReactNode }) {
   const displayValue = value === null || value === undefined || value === "" ? "-" : value;
 
@@ -211,6 +194,26 @@ function DetailItem({ label, value }: { label: string; value?: React.ReactNode }
 }
 
 export default function ProdutosClient() {
+  const params = useSearchParams();
+  const [area, setArea] = React.useState(params.get("aba") || "catalogo");
+const router=useRouter()
+const edit=(sku:string)=>router.push('/produtos/'+(sku?'sku~'+encodeURIComponent(sku):'novo')+'?'+params)
+  const [selected, select] = React.useState(new Set<string>());
+  const [category, setCategory] = React.useState(params.get("classe") || "");
+  const [tagNotice, setTagNotice] = React.useState("");
+  const [situation, setScope] = React.useState(params.get("situacao"));
+  const [from, setFrom] = React.useState(params.get("de") || "");
+  const [to, setTo] = React.useState(params.get("ate") || "");
+  const [revision, refresh] = React.useState(0);
+  const { info, error: stockError } = useOperations(from, to, revision);
+  const classified = () => {
+    select(new Set());
+    setCurrentPage(1);
+    setTagNotice("Classificação salva no BR Steel.");
+    refresh(n => n + 1);
+  };
+  const scope = situation ?? (info?.preview ? "bling" : ALL);
+  const index = React.useMemo(() => createIndex(info), [info]);
   const [sheetResult, setSheetResult] = React.useState<BrSteelProductsSheetResult | null>(null);
   const [associationOverview, setAssociationOverview] = React.useState<AssociationOverview | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
@@ -220,13 +223,13 @@ export default function ProdutosClient() {
   const [error, setError] = React.useState<string | null>(null);
   const [associationError, setAssociationError] = React.useState<string | null>(null);
   const [associationNotice, setAssociationNotice] = React.useState<string | null>(null);
-  const [searchTerm, setSearchTerm] = React.useState("");
-  const [productTypeFilter, setProductTypeFilter] = React.useState(ALL);
-  const [sourceSheetFilter, setSourceSheetFilter] = React.useState(ALL);
-  const [installationFilter, setInstallationFilter] = React.useState(ALL);
-  const [materialFilter, setMaterialFilter] = React.useState(ALL);
-  const [qualityFilter, setQualityFilter] = React.useState(ALL);
-  const [sortMode, setSortMode] = React.useState<SortMode>("sku");
+  const [searchTerm, setSearchTerm] = React.useState(params.get("q") || "");
+  const [productTypeFilter, setProductTypeFilter] = React.useState(params.get("tipo") || ALL);
+  const [sourceSheetFilter, setSourceSheetFilter] = React.useState(params.get("abaFicha") || ALL);
+  const [installationFilter, setInstallationFilter] = React.useState(params.get("instalacao") || ALL);
+  const [materialFilter, setMaterialFilter] = React.useState(params.get("material") || ALL);
+  const [qualityFilter, setQualityFilter] = React.useState(params.get("qualidade") || ALL);
+  const [sortMode, setSortMode] = React.useState<SortMode>((params.get("ordem") as SortMode) || "sku");
   const [currentPage, setCurrentPage] = React.useState(1);
   const [unmatchedSearchTerm, setUnmatchedSearchTerm] = React.useState("");
   const [unmatchedFilter, setUnmatchedFilter] = React.useState<UnmatchedReviewFilter>("all");
@@ -241,7 +244,16 @@ export default function ProdutosClient() {
   const [isSavingKitComposition, setIsSavingKitComposition] = React.useState(false);
   const [isApprovingSafeAssociations, setIsApprovingSafeAssociations] = React.useState(false);
 
-  const products = sheetResult?.products ?? [];
+  const products = React.useMemo(() => combinedCatalog(sheetResult?.products ?? [], info), [sheetResult, info]);
+  React.useEffect(() => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries({q: searchTerm, classe: category, tipo: productTypeFilter, abaFicha: sourceSheetFilter,
+      instalacao: installationFilter, material: materialFilter, qualidade: qualityFilter, situacao: scope,
+      aba: area, de: from, ate: to, ordem: sortMode})) {
+      if (value && (value !== ALL || (key === "situacao" && situation))) query.set(key, value);
+    }
+    window.history.replaceState(null, "", "?"+query);
+  }, [searchTerm, productTypeFilter, sourceSheetFilter, installationFilter, materialFilter, qualityFilter, scope, situation, category, area, from, to, sortMode]);
 
   const loadProducts = React.useCallback(async (refreshing = false) => {
     if (refreshing) {
@@ -286,7 +298,7 @@ export default function ProdutosClient() {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, productTypeFilter, sourceSheetFilter, installationFilter, materialFilter, qualityFilter, sortMode]);
+  }, [searchTerm, productTypeFilter, sourceSheetFilter, installationFilter, materialFilter, qualityFilter, sortMode, scope, category]);
 
   React.useEffect(() => {
     setUnmatchedVisibleCount(8);
@@ -295,34 +307,22 @@ export default function ProdutosClient() {
   const filterOptions = React.useMemo(
     () => ({
       sourceSheets: sheetResult?.sourceSheets ?? [],
-      productTypes: uniqueOptions(products.map((product) => product.productType)),
+      productTypes: uniqueOptions(products.filter(p=>p.sourceSheets.length).map((product) => product.productType)),
       installations: uniqueOptions(products.map((product) => product.installationType)),
       materials: uniqueOptions(products.map((product) => product.material)),
     }),
     [products, sheetResult?.sourceSheets]
   );
 
-  const stats = React.useMemo(() => {
-    const total = products.length;
-    const typeCount = new Set(products.map((product) => product.productType).filter(Boolean)).size;
-    const withGtin = products.filter((product) => product.gtin).length;
-    const averageScore = total
-      ? Math.round(products.reduce((sum, product) => sum + product.completenessScore, 0) / total)
-      : 0;
-    const toReview = products.filter((product) => product.qualityStatus !== "complete").length;
-
-    return { total, typeCount, withGtin, averageScore, toReview };
-  }, [products]);
-
   const associationStatsBySku = React.useMemo(() => {
     return new Map((associationOverview?.productStats ?? []).map((stat) => [stat.parentSku, stat]));
   }, [associationOverview]);
 
   const productsBySku = React.useMemo(() => {
-    return new Map(products.map((product) => [product.sku, product]));
+    return new Map(products.filter(p=>p.sourceSheets.length).map((product) => [product.sku, product]));
   }, [products]);
 
-  const unmatchedListingGroups = associationOverview?.unmatchedListingGroups ?? [];
+  const unmatchedListingGroups = React.useMemo(() => associationOverview?.unmatchedListingGroups ?? [], [associationOverview]);
   const unmatchedReviewCounts = React.useMemo(() => {
     const counts: Record<UnmatchedReviewFilter, number> = {
       all: unmatchedListingGroups.length,
@@ -367,11 +367,34 @@ export default function ProdutosClient() {
   }, [unmatchedFilter, unmatchedListingGroups, unmatchedSearchTerm]);
   const visibleUnmatchedListingGroups = filteredUnmatchedListingGroups.slice(0, unmatchedVisibleCount);
 
+const inScope=React.useCallback((product:BrSteelProduct,scope:string)=>{
+const ref=index.get(product.sku),stat=associationStatsBySku.get(product.sku)
+      if (category && (ref?.classification ?? "unknown") !== category) return false;
+      if (scope === "conflito" && !ref?.conflict && !ref?.b?.ambiguous) return false;
+      if (scope === "sem-sku" && !ref?.b?.unkeyed) return false;
+      if (scope === "fabrica" && !ref?.b?.factory) return false;
+      if (scope === "inativo" && ref?.b?.status !== "Inativo") return false;
+      if (scope === "excluido" && ref?.b?.status !== "Excluído") return false;
+      if (scope === "local" && ref?.p?.owner !== "local") return false;
+      if (scope === "bling" && !ref?.b?.active) return false;
+      if (scope === "pendente" && ref?.b?.active) return false;
+      if (scope === "planilha" && product.sourceSheets.length) return false;
+      if (scope === "sem-custo" && (!info?.admin || ref?.cost != null)) return false;
+      if (scope === "sem-ficha" && (!info?.admin || ref?.sheet?.length)) return false;
+      if (scope === "baixo" && !ref?.low) return false;
+      if (scope === "kit" && !stat?.kitListings && ref?.b?.format !== "E") return false;
+return true
+},[index,associationStatsBySku,info?.admin,category])
+const chips=React.useMemo(()=>[[ALL,"Todos"],["bling","Ativos"],["local","Estoque local"],["kit","Kits"],...(info?.preview?[["fabrica","Linha oficial"],["inativo","Inativos"],["sem-sku","Sem SKU"]]:[["baixo","Abaixo do mínimo"]])].map(([id,label])=>({id,label,count:products.filter(p=>inScope(p,id)).length})),[products,inScope,info?.preview])
   const filteredProducts = React.useMemo(() => {
     const normalizedSearch = normalize(searchTerm.trim());
 
     const filtered = products.filter((product) => {
-      const matchesSearch = !normalizedSearch || normalize(product.searchText).includes(normalizedSearch);
+      const ref = index.get(product.sku);
+      const stat = associationStatsBySku.get(product.sku);
+      const haystack = normalize([product.searchText, ref?.b?.id, ref?.p?.name, ref?.b?.name, ref?.b?.gtin, ref?.p?.gtin, ref?.p?.group, ...(stat?.associatedSkus ?? []), ...(stat?.listingSkus ?? []), ...(stat?.kitSkus ?? [])].join(" "));
+      const matchesSearch = !normalizedSearch || normalizedSearch.split(/\s+/).every(word => haystack.includes(word));
+      if(!inScope(product,scope)) return false;
       const matchesSourceSheet = sourceSheetFilter === ALL || product.sourceSheets.includes(sourceSheetFilter);
       const matchesType = productTypeFilter === ALL || product.productType === productTypeFilter;
       const matchesInstallation = installationFilter === ALL || product.installationType === installationFilter;
@@ -382,16 +405,21 @@ export default function ProdutosClient() {
     });
 
     return [...filtered].sort((a, b) => {
+      if (sortMode === "group") {
+        const group = (row: BrSteelProduct) => index.get(row.sku)?.p?.group || row.productType;
+        return group(a).localeCompare(group(b), "pt-BR") || a.sku.localeCompare(b.sku);
+      }
       if (sortMode === "quality") return a.completenessScore - b.completenessScore;
       if (sortMode === "type") return a.productType.localeCompare(b.productType, "pt-BR");
       if (sortMode === "weight") return (b.grossWeightKg ?? 0) - (a.grossWeightKg ?? 0);
       return a.sku.localeCompare(b.sku, "pt-BR");
     });
-  }, [installationFilter, materialFilter, productTypeFilter, products, qualityFilter, searchTerm, sortMode, sourceSheetFilter]);
+  }, [inScope,installationFilter, materialFilter, productTypeFilter, products, qualityFilter, searchTerm, sortMode, sourceSheetFilter, index, scope, associationStatsBySku]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
+  const chosen = filteredProducts.filter(p => selected.has(p.id));
+  const exportable = chosen.length ? chosen : filteredProducts;
   const paginatedProducts = filteredProducts.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  const hasActiveFilters =
+  const hasActiveFilters = !!category || scope !== ALL || from || to ||
     searchTerm ||
     productTypeFilter !== ALL ||
     sourceSheetFilter !== ALL ||
@@ -400,6 +428,7 @@ export default function ProdutosClient() {
     qualityFilter !== ALL;
 
   const clearFilters = () => {
+    setCategory(""); setScope(ALL); setFrom(""); setTo("");
     setSearchTerm("");
     setProductTypeFilter(ALL);
     setSourceSheetFilter(ALL);
@@ -409,6 +438,7 @@ export default function ProdutosClient() {
   };
 
   const refreshAll = () => {
+    refresh(n => n + 1);
     void loadProducts(true);
     void loadAssociationOverview();
   };
@@ -581,43 +611,31 @@ export default function ProdutosClient() {
     }
   };
 
-  const fetchedAt = sheetResult?.fetchedAt
-    ? new Intl.DateTimeFormat("pt-BR", {
-        dateStyle: "short",
-        timeStyle: "short",
-      }).format(new Date(sheetResult.fetchedAt))
-    : "-";
   const unmatchedDescription =
     unmatchedFilter === "all"
       ? `${unmatchedReviewCounts.all} SKU(s) únicos em ${associationOverview?.unlinkedListings ?? 0} anúncio(s) sem vínculo.`
       : `${filteredUnmatchedListingGroups.length} de ${unmatchedReviewCounts.all} SKU(s) únicos em ${unmatchedReviewFilterLabels[unmatchedFilter].toLowerCase()}.`;
-  const reviewDescription =
-    stats.toReview === 1 ? "1 item precisa revisão" : `${stats.toReview} itens precisam revisão`;
   const associationDialogStat = associationProduct ? associationStatsBySku.get(associationProduct.sku) : null;
   const associationDialogSkus = parseSkuList(associationText);
 
   return (
-    <DashboardLayout>
-      <div className="flex-1 space-y-6 p-4 pt-6 md:p-8">
-        <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-          <div>
-            <h2 className="text-3xl font-bold tracking-tight">Produtos</h2>
-            <p className="text-muted-foreground">
-              Catálogo técnico e fiscal da BR Steel a partir da planilha produtos brsteel.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="h-10 gap-2 rounded-md px-3 font-medium">
-              <FileText className="h-4 w-4" />
-              Atualizado {fetchedAt}
-            </Badge>
-            <Button variant="outline" onClick={refreshAll} disabled={isLoading || isRefreshing || isAssociationsLoading}>
-              <RefreshCw className={`mr-2 h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`} />
-              Atualizar
-            </Button>
-          </div>
-        </div>
-
+    <DashboardLayout contentClassName="ops-shell text-foreground">
+      <div className={`flex min-w-0 flex-col gap-6 ${chosen.length?'pb-40 md:pb-28':''}`}>
+<header className="ops-header"><div>
+<h1 className="ops-title">Produtos</h1><p className="text-muted-foreground">{products.length.toLocaleString('pt-BR')} produtos</p></div>
+<div className="flex flex-wrap items-center gap-2">
+            {info?.admin&&info?.ledger&&<PickingLinks/>}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><Button variant="outline"><MoreIcon/>Mais ações</Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={refreshAll} disabled={isLoading || isRefreshing || isAssociationsLoading}><RefreshCw className="mr-2 size-4"/>Atualizar</DropdownMenuItem>
+                <DropdownMenuItem onSelect={()=>setArea("pendencias")}>Pendências e vínculos ({unmatchedListingGroups.length})</DropdownMenuItem>
+                <DropdownMenuItem disabled={!exportable.length} onSelect={()=>exportRows(exportable,index,!!info?.admin)}>Exportar CSV ({exportable.length})</DropdownMenuItem>
+              </DropdownMenuContent>
+</DropdownMenu>
+<Button variant="outline" onClick={()=>{setArea('catalogo');clearFilters();setScope('bling')}} className="text-primary" title="Exibir os produtos ativos do espelho local"><FileDown/>Grade do Bling</Button>
+{info?.admin && <Button onClick={()=>edit("")} disabled={!info.ledger}><PlusCircle/>Novo produto</Button>}
+</div></header>
         {error && (
           <Alert variant="destructive">
             <AlertCircle className="h-4 w-4" />
@@ -639,50 +657,17 @@ export default function ProdutosClient() {
           </Alert>
         )}
 
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-          <StatCard
-            title="Produtos"
-            value={String(stats.total)}
-            description={`${sheetResult?.sourceSheets.length || 0} abas, ${sheetResult?.totalRows || 0} linhas lidas`}
-            icon={Package}
-            isLoading={isLoading}
-          />
-          <StatCard
-            title="Tipos"
-            value={String(stats.typeCount)}
-            description="Categorias distintas na planilha"
-            icon={ArrowUpDown}
-            isLoading={isLoading}
-          />
-          <StatCard
-            title="Anúncios ML"
-            value={`${associationOverview?.linkedListings ?? 0}/${associationOverview?.totalListings ?? 0}`}
-            description={`${associationOverview?.unlinkedListings ?? 0} sem produto mãe${
-              associationOverview?.kitConfiguredListings ? ` · ${associationOverview.kitConfiguredListings} em kits` : ""
-            }`}
-            icon={Link2}
-            isLoading={isAssociationsLoading}
-          />
-          <StatCard
-            title="Com GTIN"
-            value={`${stats.withGtin}/${stats.total || 0}`}
-            description="Produtos com código de embalagem"
-            icon={ShieldCheck}
-            isLoading={isLoading}
-          />
-          <StatCard
-            title="Qualidade média"
-            value={`${stats.averageScore}%`}
-            description={reviewDescription}
-            icon={CheckCircle2}
-            isLoading={isLoading}
-          />
+        {(stockError || info?.warnings.some(w=>!info.preview||!w.startsWith("Cópia local"))) ? <Alert><AlertDescription>{stockError || info?.warnings.join(" ")}</AlertDescription></Alert> : null}
+        {area==="pendencias" && <Button variant="outline" onClick={()=>setArea("catalogo")}>Voltar aos produtos</Button>}
+        {area === "pendencias" ? <>
+        <div className="flex flex-wrap gap-2">
+          {[["conflito","Conflitos"],["pendente","Sem Bling ativo"],["planilha","Sem planilha"],["kit","Kits"],...(info?.admin ? [["sem-custo","Sem custo"],["sem-ficha","Sem ficha"]] : [])].map(([value,label])=>
+            <Button key={value} variant="outline" onClick={()=>{clearFilters(); setScope(value); setArea("catalogo")}}>{label}</Button>)}
         </div>
-
         <Card>
           <CardHeader className="space-y-4">
             <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-              <div>
+              <div className="space-y-1.5">
                 <CardTitle className="flex items-center gap-2">
                   <ListChecks className="h-5 w-5" />
                   Anúncios sem produto mãe
@@ -897,33 +882,49 @@ export default function ProdutosClient() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="space-y-4">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-              <div>
-                <CardTitle>Lista de Produtos</CardTitle>
-                <CardDescription>
-                  {filteredProducts.length} de {products.length} produtos encontrados.
-                </CardDescription>
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Button variant="outline" onClick={clearFilters} disabled={!hasActiveFilters}>
-                  <FilterX className="mr-2 h-4 w-4" />
-                  Limpar
-                </Button>
-              </div>
-            </div>
+        </> : (
+        <section className="space-y-4">
+<div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-2 text-sm font-medium">Classificação
+          <select className="h-9 rounded-md border bg-card px-3 font-normal" value={category}
+            onChange={(e) => {setCategory(e.target.value); select(new Set()); setTagNotice("");}}>
+            <option value="">Todos os itens</option>
+            <option value="product">Produtos</option>
+            <option value="supply">Insumos</option>
+            <option value="unknown">Sem classificação</option>
+          </select>
+        </label>
+        {info?.admin && info.ledger && <Classify info={info} done={classified} />}
+        {tagNotice && <span role="status" className="text-sm text-emerald-800">{tagNotice}</span>}
+      </div>
+      <div role="group" aria-label="Categoria" className="flex flex-wrap gap-2">
+        {chips.map((chip) => {
+          const active = chip.id === scope;
+          return (
+            <Button key={chip.id ?? 'todas'} variant={active ? 'default' : 'outline'} size="sm" aria-pressed={active}
+              onClick={() => setScope(chip.id)}>
+              {chip.label}
+              <span className={"tabular-nums text-xs "+(active?"opacity-90":"text-muted-foreground")}>{chip.count}</span>
+            </Button>
+          );
+        })}
+      </div>
 
-            <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-7">
-              <div className="relative md:col-span-2">
-                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input
-                  value={searchTerm}
-                  onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="Buscar por SKU, GTIN, material, NCM ou SEO..."
-                  className="pl-8"
-                />
-              </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[220px] flex-1">
+          <Search className="absolute left-2.5 top-3 h-4 w-4 text-muted-foreground" aria-hidden="true" />
+          <Input value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} className="pl-9"
+            placeholder="Buscar por nome, SKU, SKU filho, EAN ou título…" aria-label="Buscar produtos" />
+        </div>
+
+        <Popover>
+          <PopoverTrigger asChild>
+            <Button variant="outline">
+              <Filter />Filtros
+</Button></PopoverTrigger>
+<PopoverContent align="end" collisionPadding={8} className="max-h-[var(--radix-popover-content-available-height)] w-[min(92vw,560px)] space-y-4 overflow-y-auto">
+<div className="grid gap-2 sm:grid-cols-2">
               <Select value={sourceSheetFilter} onValueChange={setSourceSheetFilter}>
                 <SelectTrigger>
                   <SelectValue placeholder="Aba" />
@@ -982,12 +983,19 @@ export default function ProdutosClient() {
                   <SelectItem value="sku">SKU A-Z</SelectItem>
                   <SelectItem value="quality">Qualidade menor</SelectItem>
                   <SelectItem value="type">Tipo A-Z</SelectItem>
+                  <SelectItem value="group">Agrupar por variação</SelectItem>
                   <SelectItem value="weight">Peso maior</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
-            <div>
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="grid gap-1 text-xs">Situação<select className="h-10 rounded-md border bg-background px-3 text-sm" value={scope} onChange={e=>setScope(e.target.value)}>
+                <option value="all">Todas</option>{info?.preview&&<><option value="fabrica">Linha oficial</option><option value="inativo">Inativos</option><option value="excluido">Excluídos</option><option value="sem-sku">Sem SKU</option></>}<option value="bling">Bling ativo</option><option value="local">Estoque local</option><option value="baixo">Abaixo do mínimo</option><option value="conflito">Conflito</option><option value="pendente">Sem Bling ativo</option><option value="planilha">Sem planilha</option><option value="kit">Kits</option>
+                {info?.admin && <><option value="sem-custo">Sem custo</option><option value="sem-ficha">Sem ficha</option></>}
+              </select></label>
+              <label className="grid gap-1 text-xs">Vendas de<Input type="date" value={from} onChange={e=>setFrom(e.target.value)}/></label>
+              <label className="grid gap-1 text-xs">Até<Input type="date" value={to} onChange={e=>setTo(e.target.value)}/></label>
               <Select value={materialFilter} onValueChange={setMaterialFilter}>
                 <SelectTrigger className="w-full md:w-[340px]">
                   <SelectValue placeholder="Material" />
@@ -1002,145 +1010,38 @@ export default function ProdutosClient() {
                 </SelectContent>
               </Select>
             </div>
-          </CardHeader>
+{hasActiveFilters && <Button variant="outline" onClick={clearFilters}><FilterX/>Limpar filtros</Button>}
+          </PopoverContent>
+        </Popover>
 
-          <CardContent>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="w-[92px]">Produto</TableHead>
-                  <TableHead>SKU</TableHead>
-                  <TableHead>Tipo</TableHead>
-                  <TableHead>Material</TableHead>
-                  <TableHead>Dimensões</TableHead>
-                  <TableHead className="text-right">Peso bruto</TableHead>
-                  <TableHead>Fiscal</TableHead>
-                  <TableHead>Anúncios ML</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Ações</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {isLoading ? (
-                  Array.from({ length: 6 }).map((_, index) => (
-                    <TableRow key={index}>
-                      <TableCell><Skeleton className="h-12 w-12" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-28" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-36" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-44" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-32" /></TableCell>
-                      <TableCell><Skeleton className="ml-auto h-5 w-20" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-24" /></TableCell>
-                      <TableCell><Skeleton className="h-5 w-24" /></TableCell>
-                      <TableCell><Skeleton className="h-6 w-24" /></TableCell>
-                      <TableCell><Skeleton className="ml-auto h-8 w-8" /></TableCell>
-                    </TableRow>
-                  ))
-                ) : paginatedProducts.length > 0 ? (
-                  paginatedProducts.map((product) => {
-                    const associationStat = associationStatsBySku.get(product.sku);
-                    const associatedCount = associationStat?.associatedSkus.length ?? 0;
-                    const linkedCount = associationStat?.totalListings ?? 0;
-                    const kitCount = associationStat?.kitListings ?? 0;
-
-                    return (
-                      <TableRow key={product.id}>
-                        <TableCell>
-                          <div className="flex h-12 w-12 items-center justify-center rounded-md border bg-zinc-50 text-zinc-500">
-                            <Package className="h-5 w-5" />
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="font-semibold text-zinc-900">{product.sku || "-"}</div>
-                          <div className="text-xs text-muted-foreground">{product.gtin || "Sem GTIN"}</div>
-                          <div className="mt-1 text-xs text-muted-foreground">{product.sourceSheets.join(", ")}</div>
-                        </TableCell>
-                        <TableCell className="max-w-[220px]">
-                          <div className="font-medium">{product.productType || "-"}</div>
-                          <div className="text-xs text-muted-foreground">{product.installationType || "-"}</div>
-                        </TableCell>
-                        <TableCell className="max-w-[260px] text-sm">{product.material || "-"}</TableCell>
-                        <TableCell className="whitespace-nowrap text-sm">{formatDimensions(product)}</TableCell>
-                        <TableCell className="whitespace-nowrap text-right font-medium">
-                          {formatNumber(product.grossWeightKg, " kg")}
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-sm font-medium">{product.ncm || "-"}</div>
-                          <div className="text-xs text-muted-foreground">CEST {product.cest || "-"}</div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-sm font-medium">{linkedCount}</div>
-                          <div className="text-xs text-muted-foreground">
-                            {associationStat?.exactListings ?? 0} exato · {associatedCount} assoc.
-                            {kitCount ? ` · ${kitCount} kit` : ""}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <QualityBadge status={product.qualityStatus} score={product.completenessScore} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => openAssociationDialog(product)}
-                              title="Associar SKUs de anúncios"
-                              aria-label={`Associar SKUs de anúncios a ${product.sku}`}
-                            >
-                              <Link2 className="h-4 w-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => setSelectedProduct(product)}
-                              title="Ver detalhes"
-                              aria-label={`Ver detalhes de ${product.sku}`}
-                            >
-                              <Eye className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
-                ) : (
-                  <TableRow>
-                    <TableCell colSpan={10} className="h-24 text-center">
-                      Nenhum produto encontrado.
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-
-            {!isLoading && filteredProducts.length > 0 && (
-              <div className="mt-4 flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-sm text-muted-foreground">
-                  Página {currentPage} de {totalPages}
-                </p>
-                <div className="flex items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setCurrentPage((page) => Math.max(1, page - 1))}
-                    disabled={currentPage === 1}
-                  >
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setCurrentPage((page) => Math.min(totalPages, page + 1))}
-                    disabled={currentPage === totalPages}
-                  >
-                    Próxima
-                  </Button>
-                </div>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
+        <div role="group" aria-label="Visão da lista" className="inline-flex items-center gap-1 rounded-md border bg-muted/30 p-1">
+          <Button variant={sortMode!=="group" ? 'default' : 'ghost'} size="sm" className="h-7 text-xs"
+            aria-pressed={sortMode!=="group"} onClick={() => setSortMode("sku")}>
+            <Rows3 />Lista
+          </Button>
+          <Button variant={sortMode==="group" ? 'default' : 'ghost'} size="sm" className="h-7 text-xs"
+            aria-pressed={sortMode==="group"} onClick={() => setSortMode("group")}>
+            <Layers />Agrupado
+          </Button>
+        </div>
+      </div>
+    </div>
+{!!chosen.length && <div className="fixed z-40 inset-x-2 md:left-[4.5rem] mx-auto bottom-5 w-fit max-w-[calc(100%-1rem)] md:max-w-[calc(100%-5rem)] bg-card p-3 shadow-lg border rounded-lg flex flex-wrap items-center gap-3 text-sm">
+<b>{chosen.length} selecionado(s)</b>
+{info?.admin && info.ledger && <Classify info={info} selection={chosen.map(p => p.sku)} done={classified} />}
+<Button variant="link" onClick={()=>select(new Set(filteredProducts.map(p=>p.id)))}>Selecionar todos ({filteredProducts.length})</Button>
+<Button variant="outline" onClick={()=>exportRows(chosen,index,!!info?.admin)}>Exportar CSV</Button>
+<Button variant="ghost" onClick={()=>select(new Set())}>Limpar seleção</Button></div>}
+<div className="space-y-4">
+            {isLoading && !info ? <Skeleton className="h-48"/> : <>
+              <ProductGrid rows={paginatedProducts} info={info} index={index} grouped={sortMode==="group"} stats={associationStatsBySku}
+                selected={selected} setSelected={select} edit={edit} details={setSelectedProduct} associate={openAssociationDialog}/>
+              <ProductsPagination total={filteredProducts.length} page={currentPage} from={filteredProducts.length?(currentPage-1)*PAGE_SIZE+1:0} to={Math.min(filteredProducts.length,currentPage*PAGE_SIZE)} unit="produtos" totalPages={Math.ceil(filteredProducts.length/PAGE_SIZE)} onChange={setCurrentPage}/>
+{info?.preview&&<p className="text-xs text-muted-foreground">Cópia local do Bling · Consulta sem sincronização</p>}
+            </>}
+          </div>
+        </section>
+        )}
         <Dialog open={!!parentPickerGroup} onOpenChange={(open) => !open && setParentPickerGroup(null)}>
           <DialogContent className="sm:max-w-xl">
             {parentPickerGroup && (
@@ -1167,7 +1068,7 @@ export default function ProdutosClient() {
                         <SelectValue placeholder="Selecione um produto" />
                       </SelectTrigger>
                       <SelectContent>
-                        {products.map((product) => (
+                        {products.filter(p=>p.sourceSheets.length).map((product) => (
                           <SelectItem key={product.sku} value={product.sku}>
                             {product.sku} · {product.productType || "Produto BR Steel"}
                           </SelectItem>
@@ -1244,7 +1145,7 @@ export default function ProdutosClient() {
                                 <SelectValue placeholder="Selecione um produto" />
                               </SelectTrigger>
                               <SelectContent>
-                                {products.map((product) => (
+                                {products.filter(p=>p.sourceSheets.length).map((product) => (
                                   <SelectItem key={product.sku} value={product.sku}>
                                     {product.sku} · {product.productType || "Produto BR Steel"}
                                   </SelectItem>

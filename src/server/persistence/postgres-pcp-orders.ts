@@ -2,7 +2,7 @@ import 'server-only';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import {
-  IAPP_HEADER, componentQuantity, iappImportRows, orderStepsFromRoute, pickSheet, productionQueue, suggestOrders, suggestedQuantity, type SheetOption,
+  IAPP_HEADER, iappImportRows, orderStepsFromRoute, pickSheet, productionQueue, suggestOrders, suggestedQuantity, type SheetOption,
 } from '@/lib/pcp/op-generator';
 import type {
   BatchInput, BatchSummary, GenerationPreview, OrderKind, OrderOrigin, OrderStatus, ProducibleProduct, ProductionOrderRepository,
@@ -14,6 +14,8 @@ import { createPostgresSalesInvoices, INVOICE_WINDOW_DAYS, saoPauloDate, type Sa
 import { invoiceDemand, weeksInRange } from '@/lib/pcp/invoice-demand';
 import { OFFICIAL_LINE_SKUS } from '@/lib/pcp/official-line';
 import { createBlingReader, type BlingReader } from '@/server/integrations/bling-catalog';
+import { cutParts, groupBySku, sheetComponents, SHEETS_SQL } from './postgres-pcp-parts';
+import { captureRecipes } from './postgres-material-needs';
 import type { PlanningRow } from '@/lib/pcp/op-generator';
 import { recordWriteAudit, replayIdempotent, storeIdempotent, type WriteActor } from './write-audit';
 import { previewBlingQueue } from './postgres-pcp-bling-queue';
@@ -21,18 +23,6 @@ import { validateQueuePreview } from './pcp-queue-preview-token';
 import { withOperationalWrite } from './postgres-write';
 
 type Row = Record<string, unknown>;
-
-const SHEETS_SQL = `select s.id, s.code, s.sku, s.name, s.base_quantity,
-  (select count(*)::int from brsteel_pcp.product_sheet_steps t where t.sheet_id = s.id) step_count
-  from brsteel_pcp.product_sheets s where s.status in ('aberto', 'aberto_avulso')`;
-
-const sheetOption = (r: Row): SheetOption => ({ id: String(r.id), code: String(r.code), sku: String(r.sku), name: String(r.name), stepCount: Number(r.step_count) });
-
-function groupBySku(rows: Row[]): Map<string, SheetOption[]> {
-  const map = new Map<string, SheetOption[]>();
-  for (const row of rows) map.set(String(row.sku), [...(map.get(String(row.sku)) ?? []), sheetOption(row)]);
-  return map;
-}
 
 /** Origem, prioridade e pedido do Bling de uma OP; o padrão é a OP da fila de reposição. */
 type OrderExtra = { origin: OrderOrigin; urgent: boolean; notes: string | null; salesOrder: { blingId: number; number: string } | null };
@@ -70,32 +60,16 @@ async function insertOrder(client: PoolClient, order: { batchId: string; parentI
   return id;
 }
 
-/** Partes da ficha com quantidade somada por SKU. */
-async function sheetComponents(db: Pool | PoolClient, sheetIds: readonly string[]) {
-  const rows = (await db.query(
-    `select sheet_id, component_sku, component_name, sum(quantity) as quantity from brsteel_pcp.product_sheet_components
-     where sheet_id = any($1) group by sheet_id, component_sku, component_name order by component_sku`, [sheetIds])).rows as Row[];
-  const map = new Map<string, { sku: string; name: string | null; quantity: number }[]>();
-  for (const r of rows) map.set(String(r.sheet_id), [...(map.get(String(r.sheet_id)) ?? []),
-    { sku: String(r.component_sku), name: (r.component_name as string) ?? null, quantity: Number(r.quantity) }]);
-  return map;
-}
-
 /** Multinível do corte: uma OP filha por parte da estrutura que tem ficha própria. */
 async function insertParts(client: PoolClient, input: { batchId: string; parentId: string; sheet: Row; quantity: number; bySku: Map<string, SheetOption[]>;
   createdBy: string; extra?: OrderExtra }): Promise<number> {
   const components = (await sheetComponents(client, [String(input.sheet.id)])).get(String(input.sheet.id)) ?? [];
-  const bySku = new Map<string, { name: string | null; quantity: number }>();
-  for (const c of components) bySku.set(c.sku, { name: bySku.get(c.sku)?.name ?? c.name, quantity: (bySku.get(c.sku)?.quantity ?? 0) + c.quantity });
-  let count = 0;
-  for (const [sku, component] of bySku) {
-    const childSheet = pickSheet(input.bySku.get(sku) ?? []);
-    if (!childSheet) continue;
-    await insertOrder(client, { batchId: input.batchId, parentId: input.parentId, kind: 'corte', sku, description: component.name, sheetId: childSheet.id,
-      quantity: componentQuantity(input.quantity, component.quantity, Number(input.sheet.base_quantity)), createdBy: input.createdBy }, input.extra);
-    count++;
+  const parts = cutParts(components, input.bySku, input.quantity, Number(input.sheet.base_quantity));
+  for (const part of parts) {
+    await insertOrder(client, { batchId: input.batchId, parentId: input.parentId, kind: 'corte',
+      ...part, createdBy: input.createdBy }, input.extra);
   }
-  return count;
+  return parts.length;
 }
 
 /** Teto de consultas de produto no Bling por leitura de pedido (cada uma leva ~400 ms na fila do cliente). */
@@ -315,6 +289,7 @@ export function createPostgresProductionOrderRepository(pool: Pool, bling: Bling
           if (input.kind !== 'corte') continue;
           childCount += await insertParts(client, { batchId, parentId, sheet: byId.get(item.sheetId)!, quantity: item.quantity, bySku, createdBy: actor.userId });
         }
+        await captureRecipes(client, batchId);
         const response = { batchId, orderCount: input.items.length, childCount };
         await recordWriteAudit(client, { operation: CREATE_BATCH_OPERATION, actor: batchActor, target: { collection: 'pcp.orderBatches', id: batchId } });
         if (isBlingQueue) await storeIdempotent(client, batchActor, CREATE_BATCH_OPERATION, request, response);
@@ -380,6 +355,15 @@ export function createPostgresProductionOrderRepository(pool: Pool, bling: Bling
 
     async createManualOrder(input, actor) {
       return withOperationalWrite(pool, async client => {
+        if (input.demandGuard) {
+          const snapshot = (await client.query(
+            `select (select coalesce(max(seq),0) from brsteel_finished.events) as version,
+              coalesce(sum(greatest(0,o.quantity-coalesce((select sum(quantity) from brsteel_pcp.production_order_losses where order_id=o.id),0))),0) as planned
+              from brsteel_pcp.production_orders o where o.sku=$1 and o.parent_order_id is null
+              and o.kind='semanal' and o.status in ('a_produzir','produzindo')`, [input.sku])).rows[0];
+          if (Number(snapshot.version)!==input.demandGuard.version || Number(snapshot.planned)!==input.demandGuard.open)
+            throw new OperationError('STALE','Estoque ou OPs em aberto mudaram. Recalcule a demanda.',409);
+        }
         const sheetRows = (await client.query(SHEETS_SQL)).rows as Row[];
         const sheet = sheetRows.find(r => String(r.id) === input.sheetId);
         if (!sheet) throw new OperationError('INVALID_INPUT', `Ficha não encontrada para ${input.sku}.`);
@@ -394,10 +378,11 @@ export function createPostgresProductionOrderRepository(pool: Pool, bling: Bling
         const childCount = input.kind === 'corte'
           ? await insertParts(client, { batchId, parentId: id, sheet, quantity: input.quantity, bySku: groupBySku(sheetRows), createdBy: actor.userId, extra: { ...extra, notes: null } })
           : 0;
+        await captureRecipes(client, batchId);
         const number = Number((await client.query('select number from brsteel_pcp.production_orders where id = $1', [id])).rows[0].number);
         await recordWriteAudit(client, { operation: 'pcp.createManualOrder', actor, target: { collection: 'pcp.orders', id } });
         return result({ batchId, number, childCount }, 'postgres');
-      });
+      }, input.demandGuard ? {serializeOn:75121501} : {});
     },
 
     async previewSalesOrder(number) {
@@ -454,6 +439,7 @@ export function createPostgresProductionOrderRepository(pool: Pool, bling: Bling
             childCount++;
           }
         }
+        await captureRecipes(client, batchId);
         await recordWriteAudit(client, { operation: 'pcp.createSalesOrderBatch', actor, target: { collection: 'pcp.orderBatches', id: batchId } });
         return result({ batchId, orderCount: input.items.length, childCount, salesOrderNumber: salesOrder.number }, 'postgres');
       });

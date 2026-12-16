@@ -1,6 +1,10 @@
 'use client';
 
 import * as React from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useAuth } from '@/contexts/AuthContext';
+import CostDashboard from './CostDashboard';
+import { MaterialDialog, MaterialNeeds } from './MaterialNeeds';
 import * as XLSX from 'xlsx';
 import { format } from 'date-fns';
 import { Download, Loader2, Sparkles } from 'lucide-react';
@@ -143,16 +147,16 @@ function Generator({ onCreated }: { onCreated: () => void }) {
     XLSX.writeFile(buildSuggestionWorkbook(review.preview, review.rows), `sugestao-ops-${kind}-${from}-a-${to}.xlsx`);
   };
 
-  const create = async () => {
-    if (inFlight.current || !review || !canGenerate) return;
-    const { kind, factor, from, to, policy, previewToken } = review.preview;
-    const items = selectedRows.flatMap(row => row.sheet && !queueBlockers(row, mode).length ? [{
+  const items = review && !tooManySelected && !invalidQuantity ? selectedRows.flatMap(row => row.sheet && !queueBlockers(row, mode).length ? [{
       sku: row.sku,
       sheetId: row.sheet.id,
       quantity: Number(review.rows[row.sku].quantity),
       description: row.description,
-    }] : []);
-    if (!items.length) return;
+    }] : []) : [];
+
+  const create = async () => {
+    if (inFlight.current || !review || !canGenerate || !items.length) return;
+    const { kind, factor, from, to, policy, previewToken } = review.preview;
     inFlight.current = true;
     setBusy('create');
     try {
@@ -356,6 +360,8 @@ function Generator({ onCreated }: { onCreated: () => void }) {
                 {invalidQuantity && <p className="text-sm text-destructive">Informe quantidades maiores que zero e de até 1.000.000 para os itens selecionados.</p>}
                 {tooManySelected && <p className="text-sm text-destructive">Selecione até {MAX_BATCH_ITEMS} itens para gerar um lote.</p>}
                 {!canSend && <p className="text-sm text-muted-foreground">Esta prévia está disponível para consulta e download.</p>}
+                {!!items.length && <MaterialNeeds query={{ scope: 'preview', cut: preview.kind === 'corte',
+                  items: items.map(({ sheetId, sku, quantity }) => ({ sheetId, sku, quantity })) }} />}
                 <div className="flex flex-wrap items-center justify-end gap-3">
                   <span className="text-sm text-muted-foreground" role="status">
                     {selectedRows.length === 1 ? '1 item selecionado' : `${selectedRows.length} itens selecionados`}
@@ -380,12 +386,16 @@ export default function OrdersClient() {
   const { toast } = useToast();
   const [batches, setBatches] = React.useState<BatchSummary[] | null>(null);
   const [orders, setOrders] = React.useState<ProductionOrderRow[] | null>(null);
-  const [tab, setTab] = React.useState('gerar');
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'Administrador';
+  const initialTab = useSearchParams()?.get('tab') ?? '';
+  const [tab, setTab] = React.useState(['ops','avulsa','lotes','insumos','pedido','custos'].includes(initialTab) ? initialTab : 'gerar');
   const [exporting, setExporting] = React.useState<string | null>(null);
 
-  React.useEffect(() => subscribeOperation(async () => Promise.all([svc.getBatches(), svc.getOrders()]),
+  const costs = tab === 'custos';
+  React.useEffect(() => costs ? undefined : subscribeOperation(async () => Promise.all([svc.getBatches(), svc.getOrders()]),
     ([b, o]) => { setBatches(b); setOrders(o); },
-    e => toast({ variant: 'destructive', title: 'Erro ao carregar OPs', description: e.message })), [toast]);
+    e => toast({ variant: 'destructive', title: 'Erro ao carregar OPs', description: e.message })), [toast, costs]);
 
   const exportBatch = async (batch: BatchSummary) => {
     setExporting(batch.id);
@@ -402,21 +412,35 @@ export default function OrdersClient() {
       <div className="space-y-4 p-4 md:p-6">
         <div>
           <h1 className="text-2xl font-semibold">Ordens de produção</h1>
-          <p className="text-sm text-muted-foreground">Gera as OPs pela fila de produção, avulsas ou a partir de um pedido de venda do Bling, com o roteiro de cada ficha técnica, e a planilha para importar no iApp enquanto os dois sistemas rodam juntos.</p>
+          {!costs && <p className="text-sm text-muted-foreground">Gera as OPs pela fila de produção, avulsas ou a partir de um pedido de venda do Bling, com o roteiro de cada ficha técnica, e a planilha para importar no iApp enquanto os dois sistemas rodam juntos.</p>}
         </div>
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList className="flex-wrap"><TabsTrigger value="gerar">Gerar pela fila</TabsTrigger><TabsTrigger value="avulsa">OP avulsa</TabsTrigger><TabsTrigger value="pedido">Pedido do Bling</TabsTrigger><TabsTrigger value="lotes">Lotes gerados</TabsTrigger><TabsTrigger value="ops">OPs</TabsTrigger></TabsList>
+        <Tabs value={tab} onValueChange={next => {
+          if (next === 'custos' || costs) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('tab', next);
+            window.history.replaceState(null, '', url);
+          }
+          setTab(next);
+        }}>
+          <TabsList className="h-auto flex-wrap"><TabsTrigger value="gerar">Gerar pela fila</TabsTrigger><TabsTrigger value="avulsa">OP avulsa</TabsTrigger><TabsTrigger value="pedido">Pedido do Bling</TabsTrigger><TabsTrigger value="lotes">Lotes gerados</TabsTrigger><TabsTrigger value="ops">OPs</TabsTrigger><TabsTrigger value="insumos">Insumos</TabsTrigger>
+            {isAdmin && <TabsTrigger value="custos">Custos</TabsTrigger>}
+          </TabsList>
+          <TabsContent value="custos">
+            {isAdmin ? <CostDashboard /> : user && <p className="text-sm">Somente administradores podem consultar os custos de produção.</p>}
+          </TabsContent>
+          <TabsContent value="insumos"><MaterialNeeds query={{ scope: 'open' }} /></TabsContent>
           <TabsContent value="gerar"><Generator onCreated={() => setTab('lotes')} /></TabsContent>
           <TabsContent value="avulsa"><ManualOrderTab onCreated={() => setTab('ops')} /></TabsContent>
           <TabsContent value="pedido"><SalesOrderTab onCreated={() => setTab('ops')} /></TabsContent>
           <TabsContent value="lotes">
             <Table>
-              <TableHeader><TableRow><TableHead>Gerado em</TableHead><TableHead>Origem</TableHead><TableHead>Tipo</TableHead><TableHead className="text-right">OPs</TableHead><TableHead className="text-right">OPs das partes</TableHead><TableHead>Planilha do iApp</TableHead><TableHead /></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>Gerado em</TableHead><TableHead>Origem</TableHead><TableHead>Tipo</TableHead><TableHead className="text-right">OPs</TableHead><TableHead className="text-right">OPs das partes</TableHead><TableHead>Materiais</TableHead><TableHead>Planilha do iApp</TableHead><TableHead /></TableRow></TableHeader>
               <TableBody>
                 {(batches ?? []).map(b => (
                   <TableRow key={b.id}>
                     <TableCell>{new Date(b.createdAt).toLocaleString('pt-BR')}</TableCell><TableCell>{originLabel(b.origin, b.salesOrderNumber)}</TableCell><TableCell>{KIND_LABEL[b.kind]}</TableCell>
                     <TableCell className="text-right">{b.orderCount}</TableCell><TableCell className="text-right">{b.childCount || '—'}</TableCell>
+                    <TableCell><MaterialDialog title={'Lote de ' + new Date(b.createdAt).toLocaleString('pt-BR')} query={{ scope: 'batch', id: b.id }} /></TableCell>
                     <TableCell className="text-sm text-muted-foreground">{b.exportedAt ? `Baixada em ${new Date(b.exportedAt).toLocaleString('pt-BR')}` : 'Ainda não baixada'}</TableCell>
                     <TableCell><Button size="sm" variant="outline" disabled={exporting === b.id} onClick={() => exportBatch(b)}>
                       {exporting === b.id ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Download className="mr-1 h-4 w-4" />}Planilha iApp</Button></TableCell>
@@ -428,7 +452,7 @@ export default function OrdersClient() {
           </TabsContent>
           <TabsContent value="ops">
             <Table>
-              <TableHeader><TableRow><TableHead>OP</TableHead><TableHead>Origem</TableHead><TableHead>Tipo</TableHead><TableHead>SKU</TableHead><TableHead>Produto</TableHead><TableHead>Ficha</TableHead><TableHead className="text-right">Qtde</TableHead><TableHead className="text-right">OS</TableHead><TableHead>Status</TableHead></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>OP</TableHead><TableHead>Origem</TableHead><TableHead>Tipo</TableHead><TableHead>SKU</TableHead><TableHead>Produto</TableHead><TableHead>Ficha</TableHead><TableHead className="text-right">Qtde</TableHead><TableHead className="text-right">OS</TableHead><TableHead>Status</TableHead><TableHead>Materiais</TableHead></TableRow></TableHeader>
               <TableBody>
                 {(orders ?? []).map(o => (
                   <TableRow key={o.id}>
@@ -439,6 +463,8 @@ export default function OrdersClient() {
                     <TableCell className="max-w-64 truncate" title={o.description ?? ''}>{o.description}</TableCell><TableCell className="font-mono text-xs">{o.sheetCode}</TableCell>
                     <TableCell className="text-right">{fmt(o.quantity)}</TableCell><TableCell className="text-right">{o.stepCount}</TableCell>
                     <TableCell><Badge variant="outline">{STATUS_LABEL[o.status]}</Badge></TableCell>
+                    <TableCell><MaterialDialog title={'OP ' + opNumber(o.number) + ' · ' + o.sku + ' · ' + fmt(o.quantity) + ' un.'}
+                      query={{ scope: 'order', id: o.id }} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>

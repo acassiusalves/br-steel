@@ -52,14 +52,15 @@ test('private locations reject public permissions, repository contents and symli
 });
 
 const coverageTable = 'brsteel_pcp.sales_invoice_sync_state';
-const previousTables = tables.filter(name => name !== coverageTable);
+const beforeFinished = tables.filter(name => !name.startsWith('brsteel_finished.'));
+const previousTables = beforeFinished.filter(name => name !== coverageTable);
 
 function savedManifest(names: readonly string[]) {
   return {
     tables: names.map(name => ({ name, rows: 2, sha256: 'a'.repeat(64) })),
     catalog: {
       tables: names.map(name => [...name.split('.'), true, false, ['postgres=arwdDxt/postgres']]),
-      constraints: Array.from({ length: 55 }, (_, id) => ['brsteel_pcp', 'sales_invoices', `fk-${id}`, 'f']),
+      constraints: Array.from({ length: names.includes('brsteel_finished.lots') ? 56 : 55 }, (_, id) => ['brsteel_pcp', 'sales_invoices', `fk-${id}`, 'f']),
       policies: [['brsteel_pcp', 'sales_invoices', 'backup_reader', 'PERMISSIVE', ['brsteel_ops_backup'], 'SELECT']],
     },
   };
@@ -84,8 +85,10 @@ test('new backups require the complete current table list, including fiscal cove
   assert.throws(() => tableManifestSql('brsteel_import.foreign_runs'), /Unexpected table/);
 });
 
-test('restore verifies the saved 40-table or current manifest without weakening comparisons', async () => {
+test('restore verifies the saved 40/41-table or current manifest without weakening comparisons', async () => {
   assert.equal(previousTables.length, 40);
+  const old = savedManifest(beforeFinished);
+  assert.deepEqual(await restoredManifest(restoredQuery(old), old), old);
   const previous = savedManifest(previousTables);
   const current = savedManifest(tables);
   assert.deepEqual(await restoredManifest(restoredQuery(previous), previous), previous);

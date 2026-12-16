@@ -2,6 +2,9 @@ import { z } from 'zod';
 import type { AccessContext } from '@/server/access/types';
 import { requireWebContext } from '@/server/operations/context';
 import { operationJson, readOperationBody } from '@/server/operations/http';
+import { readProductionCosts } from '@/server/operations/production-costs';
+import { changeMaterials } from '@/server/operations/material-release';
+import { materialNeeds } from '@/server/operations/material-needs';
 import { productionOrders as o } from '@/server/operations/production-orders';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,6 +14,7 @@ export async function GET(request: Request) {
   return operationJson(async () => {
     const ctx = await requireWebContext(request);
     const params = new URL(request.url).searchParams;
+    if (params.get('view') === 'costs') return readProductionCosts(ctx, params);
     const view = z.enum(['batches', 'orders', 'products']).parse(params.get('view') ?? 'batches');
     if (view === 'products') return o.listProducible(ctx);
     return view === 'orders' ? o.listOrders(ctx, params.get('batchId')) : o.listBatches(ctx);
@@ -41,7 +45,7 @@ function streamPreview(ctx: AccessContext, data: unknown): Response {
 }
 
 const postSchema = z.object({
-  action: z.enum(['preview', 'createBatch', 'exportIapp', 'createManual', 'previewSalesOrder', 'createFromSalesOrder']),
+  action: z.enum(['changeMaterials', 'materials', 'preview', 'createBatch', 'exportIapp', 'createManual', 'previewSalesOrder', 'createFromSalesOrder']),
   id: z.unknown().optional(), data: z.unknown().optional(), stream: z.boolean().optional(),
 }).strict();
 
@@ -52,6 +56,8 @@ export async function POST(request: Request) {
     if (action === 'preview' && stream) return streamPreview(ctx, data);
     return operationJson(async () => {
       switch (action) {
+        case 'changeMaterials': return changeMaterials(ctx, data);
+        case 'materials': return materialNeeds(ctx, data);
         case 'preview': return o.previewOrders(ctx, data);
         case 'createBatch': return o.createOrderBatch(ctx, data);
         case 'exportIapp': return o.exportIapp(ctx, id);

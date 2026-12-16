@@ -89,3 +89,45 @@
     --sidebar-ring: 4 78% 52%;
   }
 }
+
+/* O tema das páginas operacionais fica restrito ao conteúdo e aos seus portais. */
+.ops-shell,
+body:has(.ops-shell) > :is([data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="listbox"]) {
+    @apply font-sans;
+    --background: 210 40% 98%;
+    --card: 210 40% 100%;
+    --popover: 210 40% 100%;
+    /* Botões e foco herdam a cor primária do BR Steel, inclusive nos diálogos. */
+    accent-color: hsl(var(--primary));
+    --secondary: 210 40% 96.1%;
+    --secondary-foreground: 222 47% 11.2%;
+    --muted: 210 40% 96.1%;
+    --accent: 4 78% 96%;
+    --accent-foreground: 4 78% 36%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 214 32% 91%;
+    --input: 214 32% 91%;
+    --chart-1: var(--primary);
+    --chart-2: 22 95% 53%;
+    --chart-3: 160 84% 39%;
+    --chart-4: 280 84% 53%;
+    --chart-5: 340 84% 53%;
+    --radius: 0.5rem;
+}
+.ops-shell ::selection { background: hsl(var(--primary) / 0.2); }
+.ops-shell :is(input,button,select,a):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+.ops-shell * { scrollbar-color: #cbd5e1 transparent; }
+@layer components {
+  .ops-shell { @apply p-4 pt-6 md:p-8; }
+  .ops-page { @apply min-w-0 space-y-6; }
+  .ops-header { @apply flex flex-wrap items-center justify-between gap-4; }
+  .ops-title { @apply text-3xl font-bold tracking-tight; }
+  .ops-panel { @apply min-w-0 rounded-xl border bg-card shadow-sm; }
+  .ops-row { @apply flex flex-wrap items-center justify-between gap-3; }
+  .ops-grid { @apply w-full text-left text-sm; }
+  .ops-grid th { @apply whitespace-nowrap bg-muted/50 px-4 py-3 text-xs font-medium text-muted-foreground; }
+  .ops-grid td { @apply border-t px-4 py-3; }
+  .ops-grid tbody tr { @apply hover:bg-muted/40; }
+  .ops-grid small { @apply block text-xs text-muted-foreground; }
+}

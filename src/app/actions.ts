@@ -97,14 +97,17 @@ export async function getGeminiCredentials(): Promise<GeminiCredentialsPublic> {
 }
 
 export async function getBrSteelProductsFromSheet() {
+    await requireActionPage('/produtos');
     return fetchBrSteelProductsSheet();
 }
 
 export async function getBrSteelProductAssociationsOverview() {
+    await requireActionPage('/produtos');
     return getBrSteelProductAssociationOverview();
 }
 
 export async function approveBrSteelSafeProductSkuAssociations() {
+    await requireActionPage('/produtos');
     return approveSafeBrSteelSkuAssociations();
 }
 
@@ -112,6 +115,7 @@ export async function replaceBrSteelProductSkuAssociations(input: {
     parentSku: string;
     childSkus: string[];
 }) {
+    await requireActionPage('/produtos');
     return replaceBrSteelSkuAssociationsForParent({
         parentSku: input.parentSku,
         childSkus: input.childSkus,
@@ -126,6 +130,7 @@ export async function saveBrSteelProductKitComposition(input: {
         quantity: number;
     }>;
 }) {
+    await requireActionPage('/produtos');
     return saveBrSteelProductKitCompositionService({
         kitSku: input.kitSku,
         components: input.components,

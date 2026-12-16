@@ -32,7 +32,7 @@ function localInstant(date: string, time: string, timeZone: string): number {
   return Date.parse(`${date}T${time}:00Z`) - offsetMinutes(date, timeZone) * 60_000;
 }
 
-export function businessMinutes(start: Date, end: Date, periods: readonly WorkPeriod[], holidays: ReadonlySet<string>,
+export function businessMilliseconds(start: Date, end: Date, periods: readonly WorkPeriod[], holidays: ReadonlySet<string>,
   timeZone = FACTORY_TIME_ZONE): number {
   const from = start.getTime(), to = end.getTime();
   if (!(to > from) || !periods.length) return 0;
@@ -49,7 +49,12 @@ export function businessMinutes(start: Date, end: Date, periods: readonly WorkPe
       if (overlapEnd > overlapStart) total += overlapEnd - overlapStart;
     }
   }
-  return Math.round(total / 60_000);
+  return total;
+}
+
+export function businessMinutes(start: Date, end: Date, periods: readonly WorkPeriod[], holidays: ReadonlySet<string>,
+  timeZone = FACTORY_TIME_ZONE): number {
+  return Math.round(businessMilliseconds(start, end, periods, holidays, timeZone) / 60_000);
 }
 
 /** 259 → "4h19"; 45 → "45min". */

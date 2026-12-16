@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
 import { predecessorError, sheetError, teamMembersError, workPeriodsError } from '@/lib/pcp/engineering-rules';
 import type {
-  EngineeringRepository, EngineeringSnapshot, Holiday, LineInput, OperationInput, ProductSheet, SheetInput, SheetStatus, TeamInput, WorkerInput, WorkPeriodRow,
+  EngineeringRepository, EngineeringSnapshot, Holiday, LineInput, OperationInput, ProductSheet, SheetInput, SheetMaterial, SheetStatus, TeamInput, WorkerInput, WorkPeriodRow,
 } from './pcp-engineering-contract';
 import { recordWriteAudit, type WriteActor } from './write-audit';
 import { withOperationalWrite } from './postgres-write';
@@ -46,7 +46,7 @@ export function createPostgresEngineeringRepository(pool: Pool): EngineeringRepo
       // em paralelo ocupava todas as conexões e fazia outras requisições esperarem até o tempo limite.
       const statements = [
         'select id, name, monthly_capacity, active from brsteel_pcp.production_lines order by name',
-        'select id, line_id, name, position, asks_badge from brsteel_pcp.production_phases order by line_id, position',
+        'select id, line_id, name, position, asks_badge, waits from brsteel_pcp.production_phases order by line_id, position',
         `select o.*, p.line_id from brsteel_pcp.production_operations o
           join brsteel_pcp.production_phases p on p.id = o.phase_id order by p.position, o.position, o.name`,
         'select id, name, status, shift, leader_id from brsteel_pcp.work_teams order by name',
@@ -81,9 +81,10 @@ export function createPostgresEngineeringRepository(pool: Pool): EngineeringRepo
         lines: lines.rows.map((l: Row) => ({
           id: String(l.id), name: String(l.name), monthlyCapacity: Number(l.monthly_capacity), active: Boolean(l.active),
           phases: phases.rows.filter((p: Row) => p.line_id === l.id)
-            .map((p: Row) => ({ id: String(p.id), name: String(p.name), position: Number(p.position), asksBadge: Boolean(p.asks_badge) })),
+            .map((p: Row) => ({ id: String(p.id), name: String(p.name), position: Number(p.position), asksBadge: Boolean(p.asks_badge), ...(p.waits ? { waits: true } : {}) })),
         })),
         operations: operations.rows.map((o: Row) => ({
+          hourlyRates: o.hourly_rates as OperationInput['hourlyRates'],
           id: String(o.id), code: String(o.code), name: String(o.name), lineId: String(o.line_id), phaseId: String(o.phase_id),
           position: Number(o.position), predecessorId: (o.predecessor_id as string) ?? null,
           location: o.location as 'interno' | 'externo', classification: (o.classification as string) ?? null,
@@ -156,16 +157,18 @@ export function createPostgresEngineeringRepository(pool: Pool): EngineeringRepo
         const operationId = id ?? (await client.query('select gen_random_uuid() as id')).rows[0].id as string;
         refuse(predecessorError(operationId, String(phase.line_id), input.predecessorId, nodes));
         const values = [operationId, input.code, input.name, input.phaseId, input.position, input.predecessorId,
-          input.location, input.classification, input.defaultWorkerId, input.active];
+          input.location, input.classification, input.defaultWorkerId, input.active, input.hourlyRates ?? null];
         if (id) {
           await client.query(
             `update brsteel_pcp.production_operations set code = $2, name = $3, phase_id = $4, position = $5, predecessor_id = $6,
-               location = $7, classification = $8, default_worker_id = $9, active = $10, updated_at = now() where id = $1`, values);
+               location = $7, classification = $8, default_worker_id = $9, active = $10,
+               hourly_rates = case when $12::boolean then $11::jsonb else hourly_rates end, updated_at = now() where id = $1`,
+            [...values, input.hourlyRates !== undefined]);
         } else {
           await client.query(
             `insert into brsteel_pcp.production_operations
-               (id, code, name, phase_id, position, predecessor_id, location, classification, default_worker_id, active)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`, values);
+               (id, code, name, phase_id, position, predecessor_id, location, classification, default_worker_id, active, hourly_rates)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, values);
         }
         await audit(client, id ? 'pcp.updateOperation' : 'pcp.createOperation', actor, 'pcp.operations', operationId);
         return result({ id: operationId }, 'postgres');
@@ -299,18 +302,21 @@ export function createPostgresEngineeringRepository(pool: Pool): EngineeringRepo
     async listSheets() {
       const rows = (await pool.query(
         `select s.id, s.code, s.sku, s.name, s.status,
+           jsonb_array_length(s.extras->'brSteelMaterials') as material_count,
            (select count(*)::int from brsteel_pcp.product_sheet_steps t where t.sheet_id = s.id) step_count,
            (select count(*)::int from brsteel_pcp.product_sheet_components c where c.sheet_id = s.id) component_count
          from brsteel_pcp.product_sheets s order by s.name`)).rows as Row[];
       return result(rows.map(r => ({ id: String(r.id), code: String(r.code), sku: String(r.sku), name: String(r.name),
-        status: r.status as SheetStatus, stepCount: Number(r.step_count), componentCount: Number(r.component_count) })), 'postgres');
+        status: r.status as SheetStatus, stepCount: Number(r.step_count), componentCount: Number(r.component_count),
+        ...(r.material_count ? { materialCount: Number(r.material_count) } : {}) })), 'postgres');
     },
 
     async getSheet(id: string) {
       const client = await pool.connect();
       try {
         await client.query('begin isolation level repeatable read read only');
-        const sheet = (await client.query('select * from brsteel_pcp.product_sheets where id = $1', [id])).rows[0] as Row | undefined;
+        const sheet = (await client.query(`select *, (extract(epoch from updated_at) * 1000000)::bigint::text revision,
+            extras->'brSteelMaterials' materials, extras->'brSteelLossPercent' loss_pct from brsteel_pcp.product_sheets where id = $1`, [id])).rows[0] as Row | undefined;
         if (!sheet) throw missing('Ficha');
         const steps = (await client.query(
           `select t.operation_id, p.operation_id as predecessor_operation_id, t.planned_minutes, t.notes
@@ -323,6 +329,8 @@ export function createPostgresEngineeringRepository(pool: Pool): EngineeringRepo
         await client.query('commit');
         const detail: ProductSheet = {
           id, code: String(sheet.code), sku: String(sheet.sku), name: String(sheet.name), status: sheet.status as SheetStatus,
+          ...(sheet.loss_pct != null ? { lossPercent: Number(sheet.loss_pct) } : {}),
+          revision: String(sheet.revision), materials: (sheet.materials as SheetMaterial[] | null) ?? [],
           baseQuantity: Number(sheet.base_quantity), lineId: (sheet.line_id as string) ?? null,
           steps: steps.map(t => ({ operationId: String(t.operation_id), predecessorOperationId: (t.predecessor_operation_id as string) ?? null,
             plannedMinutes: t.planned_minutes === null ? null : Number(t.planned_minutes), notes: (t.notes as string) ?? null })),
@@ -342,17 +350,25 @@ export function createPostgresEngineeringRepository(pool: Pool): EngineeringRepo
       return write(pool, async client => {
         const known = new Set((await client.query('select id from brsteel_pcp.production_operations')).rows.map((r: Row) => String(r.id)));
         refuse(sheetError(input.steps, input.components, known));
-        const values = [input.code, input.sku, input.name, input.status, input.baseQuantity, input.lineId];
+        // Os componentes geram OPs filhas de corte. A lista de consumo pertence apenas à ficha.
+        const extras = { brSteelMaterials: input.materials, brSteelLossPercent: input.lossPercent };
+        const values = [input.code, input.sku, input.name, input.status, input.baseQuantity, input.lineId, JSON.stringify(extras)];
         let sheetId = id;
         if (sheetId) {
           const updated = await client.query(
             `update brsteel_pcp.product_sheets set code = $2, sku = $3, name = $4, status = $5, base_quantity = $6, line_id = $7,
-               updated_at = now() where id = $1 returning id`, [sheetId, ...values]);
-          if (!updated.rowCount) throw missing('Ficha');
+               extras = extras || $8::jsonb, updated_at = now() where id = $1
+               and (($9::text is null and not (extras ? 'brSteelMaterials')) or
+                    (extract(epoch from updated_at) * 1000000)::bigint::text = $9)
+               returning id`, [sheetId, ...values, input.revision ?? null]);
+          if (!updated.rowCount) {
+            if (!(await client.query('select 1 from brsteel_pcp.product_sheets where id=$1', [sheetId])).rowCount) throw missing('Ficha');
+            throw new OperationError('STALE', 'Outra pessoa atualizou a ficha. Reabra antes de salvar.', 409);
+          }
         } else {
           sheetId = (await client.query(
-            `insert into brsteel_pcp.product_sheets (code, sku, name, status, base_quantity, line_id)
-             values ($1, $2, $3, $4, $5, $6) returning id`, values)).rows[0].id as string;
+            `insert into brsteel_pcp.product_sheets (code, sku, name, status, base_quantity, line_id, extras)
+             values ($1, $2, $3, $4, $5, $6, $7::jsonb) returning id`, values)).rows[0].id as string;
         }
         // Componentes primeiro, porque apontam para os passos que serão regravados.
         await client.query('delete from brsteel_pcp.product_sheet_components where sheet_id = $1', [sheetId]);

@@ -47,7 +47,7 @@ export type BatchSummary = {
 
 /** Produto que pode virar OP avulsa: tem ficha técnica com roteiro. */
 export type ProducibleProduct = { sku: string; name: string; sheetId: string; sheetCode: string; stepCount: number; partCount: number };
-export type ManualOrderInput = { kind: OrderKind; sku: string; sheetId: string; quantity: number; urgent: boolean; notes: string | null };
+export type ManualOrderInput = { demandGuard?:{version:number;open:number}; kind: OrderKind; sku: string; sheetId: string; quantity: number; urgent: boolean; notes: string | null };
 export type SalesOrderPreview = {
   /** O nome do cliente só aparece na tela; não é gravado. */
   order: SalesOrderHeader; lines: PlanLine[]; warnings: string[];

@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { MaterialNeeds } from './MaterialNeeds';
 import { Loader2, Plus, Search } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
@@ -141,6 +142,8 @@ export default function SalesOrderTab({ onCreated }: { onCreated: () => void }) 
             </TableBody>
           </Table>
           {!preview.lines.length && <p className="text-sm text-muted-foreground">O pedido não tem itens com código.</p>}
+          {!!items.length && <MaterialNeeds query={{ scope: 'preview', cut: false, items: items.flatMap(item =>
+            [item, ...item.parts].map(({ sheetId, sku, quantity }) => ({ sheetId, sku, quantity }))) }} />}
           <div className="flex flex-wrap items-center justify-end gap-3">
             <label className="mr-auto flex items-center gap-2 text-sm"><input type="checkbox" checked={urgent} onChange={e => setUrgent(e.target.checked)} />Pedido urgente (fura a fila no quadro)</label>
             <span className="text-sm text-muted-foreground">{items.length} OP(s) de dobra, {partCount} de corte</span>

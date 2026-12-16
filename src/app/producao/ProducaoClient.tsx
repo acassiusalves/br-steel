@@ -1,6 +1,8 @@
 
 'use client';
 
+import Link from 'next/link';
+import { useAuth } from '@/contexts/AuthContext';
 import * as React from 'react';
 import {
   Calendar as CalendarIcon,
@@ -64,6 +66,10 @@ type ColumnVisibility = {
 }
 
 export default function ProducaoClient() {
+  const { user, permissions, inactivePages } = useAuth();
+  const canPlanOrders = user && ['Administrador', 'Operador'].includes(user.role)
+    && ['/estoque', '/vendas'].every(path => !inactivePages.includes(path)
+      && (user.role === 'Administrador' || permissions[path]?.includes(user.role)));
   const [demand, setDemand] = React.useState<ProductionDemand[]>([]);
   const [isLoading, setIsLoading] = React.useState(true);
   const [updatingSku, setUpdatingSku] = React.useState<string | null>(null);
@@ -332,6 +338,12 @@ export default function ProducaoClient() {
             <div className="flex justify-between items-center">
                 <div>
                     <CardTitle>Demanda por SKU</CardTitle>
+                    {canPlanOrders && date?.from && date.to && (
+                      <Link className="text-sm font-medium text-primary hover:underline"
+                        href={`/pedidos?demanda=1&from=${format(date.from, 'yyyy-MM-dd')}&to=${format(date.to, 'yyyy-MM-dd')}`}>
+                        Ver pedidos pendentes por SKU físico
+                      </Link>
+                    )}
                     <CardDescription>
                       A lista abaixo mostra a quantidade de pedidos únicos (com nota fiscal emitida) para cada produto no período selecionado.
                     </CardDescription>

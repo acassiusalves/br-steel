@@ -1,5 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
+import { canAccessPage } from '@/server/access/policy';
 import type { AccessContext } from '@/server/access/types';
 import type { BoardActor, KanbanRepository } from '@/server/persistence/pcp-kanban-contract';
 import { kanbanRepository } from '@/server/persistence/pcp-kanban';
@@ -26,6 +27,8 @@ const finishSchema = z.object({
 const boardActor = (ctx: AccessContext): BoardActor => ({
   userId: ctx.actor.userId, source: ctx.actor.source, clientId: ctx.actor.clientId ?? null, idempotencyKey: null,
   isAdmin: ctx.actor.role === 'Administrador',
+  showReceipts: ctx.actor.source === 'web' && ctx.capabilities.includes('estoque:read') && ['Administrador', 'Operador'].includes(ctx.actor.role) &&
+    canAccessPage({ role: ctx.actor.role, active: ctx.active, mustChangePassword: ctx.mustChangePassword }, ctx, '/estoque'),
 });
 
 /**

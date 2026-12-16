@@ -22,6 +22,7 @@ const tables = [
   'brsteel_ops.stock_observation_log',
   'brsteel_ops.sku_weekly_demand',
   // Chamados de erros e melhorias: só existem no PostgreSQL, então o backup precisa lê-los.
+  'brsteel_finished.products', 'brsteel_finished.lots', 'brsteel_finished.events',
   'brsteel_support.tickets',
   'brsteel_write.audit',
   'brsteel_write.idempotency',
@@ -100,7 +101,7 @@ test('backup role reads every current operational table without mutation or esca
     where grantee.rolname = 'brsteel_ops_backup'
       and privilege.privilege_type = 'USAGE'
     order by namespace.nspname`)).rows.map(row => row.nspname);
-  assert.deepEqual(schemas, ['brsteel_import', 'brsteel_ops', 'brsteel_pcp', 'brsteel_support', 'brsteel_write']);
+  assert.deepEqual(schemas, ['brsteel_finished', 'brsteel_import', 'brsteel_ops', 'brsteel_pcp', 'brsteel_support', 'brsteel_write']);
 
   const policies = (await pool.query(`select schemaname || '.' || tablename as table_name, policyname, cmd, roles, qual
     from pg_policies
@@ -120,6 +121,7 @@ test('backup role reads every current operational table without mutation or esca
   const client = await pool.connect();
   try {
     await asSessionRole(client, 'brsteel_ops_backup', async () => {
+      await client.query("select last_value from brsteel_finished.events_seq_seq");
       for (const table of tables) {
         assert.equal((await client.query(`select count(*)::int as count from ${table}`)).rows[0].count >= 0, true);
       }
@@ -138,6 +140,7 @@ test('backup role reads every current operational table without mutation or esca
 
     for (const apiRole of ['anon', 'authenticated']) {
       await asSessionRole(client, apiRole, async () => {
+        await expectPermissionDenied(client.query("select last_value from brsteel_finished.events_seq_seq"));
         for (const table of tables) {
           await expectPermissionDenied(client.query(`select * from ${table}`));
         }

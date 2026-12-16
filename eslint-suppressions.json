@@ -167,11 +167,6 @@
       "count": 1
     }
   },
-  "src/app/estoque/EstoqueClient.tsx": {
-    "@typescript-eslint/no-unused-vars": {
-      "count": 4
-    }
-  },
   "src/app/financeiro/conciliacao/ConciliacaoClient.tsx": {
     "@typescript-eslint/no-unused-vars": {
       "count": 41
