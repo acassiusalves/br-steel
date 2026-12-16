@@ -1,6 +1,6 @@
 "use client";
 
-import { OperationsHeader } from "./operations-header";
+import { BrSteelMark } from "./br-steel-mark";
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -22,6 +22,7 @@ import {
   MessageCircle,
   MessageSquareWarning,
   Package,
+  PackageCheck,
   PackagePlus,
   Plug,
   RefreshCw,
@@ -30,6 +31,8 @@ import {
   ShoppingCart,
   Store,
   Tag,
+  Tags,
+  History,
   User,
   Users,
   Warehouse,
@@ -65,6 +68,7 @@ const allNavItems: NavItem[] = [
     label: "Vendas",
     subItems: [
       { href: "/vendas?tab=dashboard", icon: LayoutDashboard, label: "Dashboard" },
+      { href: "/pedidos", icon: ClipboardList, label: "Pedidos" },
       { href: "/vendas?tab=listagem", icon: ShoppingCart, label: "Listagem" },
       { href: "/vendas?tab=curva-abc", icon: BarChart3, label: "Curva ABC" },
       { href: "/vendas?tab=recorrencia", icon: RefreshCw, label: "Recorrência" },
@@ -127,38 +131,17 @@ const allNavItems: NavItem[] = [
   },
 ];
 
-const splitHref = (href: string) => {
-  const [path, queryString] = href.split("?");
-  const tab = queryString ? new URLSearchParams(queryString).get("tab") : null;
-
-  return { path, tab };
-};
-
-const isHrefActive = (href: string, pathname: string, currentTab: string | null) => {
-  const { path, tab } = splitHref(href);
-
-  if (pathname !== path) return false;
-  if (!tab) return true;
-
-  return (currentTab ?? defaultTabsByPath[path] ?? null) === tab;
-};
-
-const isNavItemActive = (item: NavItem, pathname: string, currentTab: string | null) => {
-  if (item.subItems?.length) {
-    return item.subItems.some((subItem) => isHrefActive(subItem.href, pathname, currentTab));
+function activeNavHref(path: string, tab: string | null, area: string | null) {
+  if (path.startsWith("/produtos/")) return "/produtos";
+  if (path.startsWith("/estoque/lotes/")) return "/estoque/lotes";
+  if (path === "/estoque" && (area === "Depósitos" || area === "Histórico")) {
+    return `${path}?area=${area}`;
   }
-
-  return isHrefActive(item.href, pathname, currentTab);
-};
+  return defaultTabsByPath[path] ? `${path}?tab=${tab ?? defaultTabsByPath[path]}` : path;
+}
 
 const Logo = ({ collapsed }: { collapsed: boolean }) => {
-  if (collapsed) {
-    return (
-      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground shadow-sm">
-        BR
-      </div>
-    );
-  }
+  if (collapsed) return <BrSteelMark />;
 
   return (
     <svg width="120" height="30" viewBox="0 0 120 30" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -271,10 +254,11 @@ const SidebarGroup = ({
   </div>
 );
 
-export default function DashboardLayout({ children }: { children: ReactNode }) {
+export default function DashboardLayout({ children, contentClassName }: { children: ReactNode; contentClassName?: string }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentTab = searchParams.get("tab");
+  const activeHref = activeNavHref(pathname, currentTab, searchParams.get("area"));
   const router = useRouter();
   const { toast } = useToast();
   const [isSidebarOpen, setIsSidebarOpen] = React.useState(false);
@@ -304,11 +288,30 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
     return allNavItems
       .map((item) => {
+        if (item.href === "/estoque") {
+          if (!hasAccessToPath("/estoque")) return null;
+          const subItems: NavSubItem[] = [
+            { href: "/estoque", icon: Warehouse, label: "Saldos" },
+            { href: "/estoque/lotes", icon: ClipboardList, label: "Lotes" },
+            { href: "/estoque?area=Depósitos", icon: Boxes, label: "Depósitos" },
+          ];
+          if (userRole === "Administrador" || userRole === "Operador") {
+            subItems.push({ href: "/etiquetas", icon: Tags, label: "Etiquetas" });
+            if (userRole === "Administrador") {
+              subItems.push({ href: "/cadastro/modelos-de-etiqueta", icon: Tag, label: "Modelos de etiquetas" });
+            }
+            if (hasAccessToPath("/vendas")) {
+              subItems.push({ href: "/picking", icon: PackageCheck, label: "Picking" });
+            }
+            subItems.push({ href: "/estoque?area=Histórico", icon: History, label: "Histórico e devoluções" });
+          }
+          return { ...item, subItems };
+        }
         if (item.subItems) {
           const allowedSubItems = item.subItems.filter((subItem) => {
-            const { path } = splitHref(subItem.href);
+            const [path] = subItem.href.split("?");
 
-            return hasAccessToPath(path);
+            return hasAccessToPath(path === "/pedidos" ? "/vendas" : path);
           });
 
           if (allowedSubItems.length > 0) {
@@ -324,10 +327,10 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   }, [user, permissions, inactivePages]);
 
   React.useEffect(() => {
-    const activeGroup = navItems.find((item) => item.subItems?.some((subItem) => isHrefActive(subItem.href, pathname, currentTab)))?.href;
+    const activeGroup = navItems.find((item) => item.subItems?.some((subItem) => subItem.href === activeHref))?.href;
 
     setActiveMenu(activeGroup ?? null);
-  }, [currentTab, navItems, pathname]);
+  }, [activeHref, navItems]);
 
   React.useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -400,17 +403,6 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
     && (user?.role === "Administrador" || permissions["/meus-reportes"]?.includes(user?.role ?? "") === true);
   const userInitial = displayName.trim().charAt(0).toUpperCase() || "U";
 
-  if (["/produtos", "/estoque", "/estoque/lotes", "/etiquetas", "/picking"].includes(pathname)) {
-    return (
-      <div className="ops-shell min-h-screen bg-background text-foreground">
-        <OperationsHeader items={navItems} name={displayName} home={homeHref} report={canReport}
-          logout={handleLogout} manage={user?.role === "Administrador" || user?.role === "Operador"} />
-        {children}
-        {canReport && <FloatingReportButton />}
-      </div>
-    );
-  }
-
   return (
     <div className="flex min-h-screen bg-[#FAFAFA] font-sans text-[hsl(var(--foreground))]">
       {isSidebarOpen && (
@@ -445,7 +437,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
 
           <nav className="flex flex-1 flex-col gap-1 overflow-y-auto pr-1">
             {navItems.map((item) => {
-              const active = isNavItemActive(item, pathname, currentTab);
+              const active = item.subItems?.some((subItem) => subItem.href === activeHref) ?? item.href === activeHref;
 
               if (item.subItems?.length) {
                 return (
@@ -464,7 +456,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
                         icon={subItem.icon}
                         label={subItem.label}
                         href={subItem.href}
-                        active={isHrefActive(subItem.href, pathname, currentTab)}
+                        active={subItem.href === activeHref}
                         collapsed={false}
                         onClick={handleCloseSidebarOnMobile}
                       />
@@ -563,7 +555,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <div className="min-w-0 flex-1">{children}</div>
+        <div className={cn("min-w-0 flex-1", contentClassName)}>{children}</div>
       </main>
       {canReport && <FloatingReportButton />}
     </div>

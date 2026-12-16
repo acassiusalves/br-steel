@@ -1,4 +1,8 @@
-import { Metrics } from './Metrics';
+import { Table, TableHeader, TableBody, TableHead, TableCell, TableRow } from '@/components/ui-v2/table';
+import { Card, CardHeader, CardContent, CardTitle } from '@/components/ui/card';
+import { type FormEvent, type ReactNode, useEffect, useId } from 'react';
+import { ProductThumbnail } from '@/components/products/product-thumbnail';
+import { cn } from '@/lib/utils';
 import { useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
@@ -10,30 +14,37 @@ import {
   PlusCircle,
   Printer,
   RefreshCw,
-  ScanBarcode,
+  Barcode,
+  ChevronDown,
+  ArrowLeftRight,
+  Undo2,
+  Package,
+  DollarSign,
+  AlertTriangle,
+  ChevronRight,
   Search,
   Warehouse,
 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { Button } from '@/components/ui-v2/button';
+import { Input } from '@/components/ui-v2/input';
+import { Switch } from '@/components/ui-v2/switch';
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui-v2/tabs';
 import {
   DropdownMenu as Menu,
   DropdownMenuContent as Content,
   DropdownMenuItem as Item,
   DropdownMenuTrigger as Trigger,
   DropdownMenuCheckboxItem as Check,
-} from '@/components/ui/dropdown-menu';
+} from '@/components/ui-v2/dropdown-menu';
 import { notifyOperationsChanged } from '@/lib/operation-client';
-import { type Lot, type Overview } from '@/lib/finished/model';
+import { lotValueCents, canPrintLot, type Lot, type Overview } from '@/lib/finished/model';
 import { date, money, field, type Props } from './controls';
 import { Pager } from './Pager';
 import EstoqueClient from '../EstoqueClient';
 
 const origin = { opening: 'Saldo inicial', production: 'Produção', external: 'Externa' };
 const status = { pending: 'Aguardando Bling', active: 'Ativo', void: 'Anulado' };
-type Go = (area: string, sku?: string, lot?: string) => void;
+type Go = (area: string, sku?: string, lot?: string, codes?: string[], search?: string) => void;
 export function Depots({ data }: { data: Overview }) {
   const remote = new Map<number, string>();
   for (const row of data.catalog) for (const d of row.locations ?? []) remote.set(d.id, d.name);
@@ -64,6 +75,73 @@ export function Depots({ data }: { data: Overview }) {
     </div>
   );
 }
+function ScanLotForm({ onScan }: { onScan: (code: string) => void }) {
+  const field = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const [value, setValue] = useState('');
+  const code = value.trim().toUpperCase();
+  useEffect(() => {
+    field.current?.focus();
+  }, []);
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (code) onScan(code);
+  }
+
+  return (
+    <form
+      onSubmit={submit}
+      className="flex flex-wrap items-end gap-2 rounded-lg border bg-muted/35 p-3 sm:flex-nowrap sm:p-4"
+    >
+      <div className="min-w-0 flex-1 basis-48 sm:max-w-sm">
+        <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
+          Código do lote ou etiqueta
+        </label>
+        <Input
+          id={id}
+          ref={field}
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          required
+          maxLength={512}
+          placeholder="Ex.: L0029"
+          autoComplete="off"
+        />
+      </div>
+      <Button type="submit" disabled={!code}>
+        Consultar
+      </Button>
+    </form>
+  );
+}
+
+const summaryCardClass = 'rounded-lg border bg-card shadow-none hover:shadow-sm';
+const SummaryCard = ({
+  title,
+  icon,
+  value,
+  children,
+  className,
+}: {
+  title: string;
+  icon: ReactNode;
+  value: ReactNode;
+  children?: ReactNode;
+  className?: string;
+}) => (
+  <Card className={cn(summaryCardClass, className)}>
+    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+      <CardTitle className="text-sm font-medium leading-none">{title}</CardTitle>
+      {icon}
+    </CardHeader>
+    <CardContent className="space-y-1">
+      <div className="text-2xl font-bold tabular-nums">{value}</div>
+      {children}
+    </CardContent>
+  </Card>
+);
+
 export function Inventory({
   data,
   go,
@@ -80,6 +158,11 @@ export function Inventory({
     query.set('deposito', value);
     window.history.replaceState(null, '', '?' + query);
   }
+  const [scannerOpen, setScannerOpen] = useState(false),
+    scannerId = useId();
+  const [scanError, setScanError] = useState('');
+  const [onlyMissingCost, setOnlyMissingCost] = useState(false);
+  const [size, setSize] = useState(lotsPage ? 25 : 10);
   const [expanded, open] = useState(false);
   const [source, setSource] = useState('');
   const [group, setGroup] = useState(false);
@@ -112,29 +195,34 @@ export function Inventory({
   const sum = (items: Lot[], entry = false) => items.reduce((n, l) => n + (entry ? l.quantity : l.remaining), 0);
   const cost = (items: Lot[], entry = false) =>
     items.length && items.every((l) => l.cost != null)
-      ? items.reduce((n, l) => n + (entry ? l.quantity : l.remaining) * l.cost!, 0)
+      ? items.reduce((n, l) => n + lotValueCents(l, entry ? l.quantity : l.remaining)!, 0) / 100
       : undefined;
   const rows = new Map<string, Lot[]>();
   for (const l of lots) {
+    if (onlyMissingCost && data.admin && l.cost != null) continue;
     const key = group ? JSON.stringify([l.sku, l.owner, l.deposit, l.account]) : l.code;
     const row = rows.get(key) ?? [];
     row.push(l);
     rows.set(key, row);
   }
-  const size = 25;
+
   const current = Math.max(1, Math.min(page, Math.ceil(rows.size / size)));
   const start = (current - 1) * size;
   const visible = [...rows.values()].slice(start, start + size);
   const columns = ['SN', 'Depósito', 'Tipo', 'Lote', ...(data.admin ? ['Custo Unit.', 'Custo Total'] : [])];
   const show = (name: string) => !hidden.includes(name);
   const searchBox = (
-    <div className="relative grow sm:grow-0">
+    <div
+      className={
+        lotsPage ? 'relative min-w-0 basis-full sm:flex-1 sm:basis-auto sm:max-w-md' : 'relative grow sm:grow-0'
+      }
+    >
       <Search className="absolute left-3 top-3 text-muted-foreground" size={16} />
       <Input
         ref={input}
         aria-label="Buscar produto ou lote"
         placeholder={lotsPage ? 'Lote, produto, OP ou documento' : 'Buscar produto, SKU, SN ou lote'}
-        className="pl-9 sm:w-[290px]"
+        className={lotsPage ? 'pl-9' : 'pl-9 sm:w-[280px]'}
         value={term}
         onChange={(e) => {
           search(e.target.value);
@@ -161,81 +249,90 @@ export function Inventory({
       ))}
     </select>
   );
+  async function reload() {
+    setLoading(true);
+    try {
+      notifyOperationsChanged();
+      await refresh();
+    } finally {
+      setLoading(false);
+    }
+  }
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
-      {lotsPage && (
-        <Button
-          variant="outline"
-          onClick={() => {
-            input.current?.focus();
-            input.current?.select();
-          }}
-        >
-          <ScanBarcode />
-          Ler código
-        </Button>
-      )}
-      <Button
-        variant="outline"
-        size="icon"
-        disabled={loading}
-        aria-label="Atualizar estoque"
-        onClick={async () => {
-          setLoading(true);
-          notifyOperationsChanged();
-          await refresh();
-          setLoading(false);
-        }}
-      >
+      <Button variant="outline" size="icon" disabled={loading} aria-label="Atualizar estoque" onClick={reload}>
         <RefreshCw className={loading ? 'animate-spin' : ''} />
       </Button>
-      {!lotsPage && (
-        <Button variant="outline" onClick={() => go('Depósitos')}>
-          <Warehouse />
-          Depósitos
-        </Button>
-      )}
-      {(data.canReceive || data.admin) && (
-        <Button disabled={!data.ledger} onClick={() => go('Receber')}>
-          <PlusCircle />
-          Nova entrada
-        </Button>
-      )}
       {data.manage && (
-        <Menu>
-          <Trigger asChild>
-            <Button variant="outline" size="icon" aria-label="Mais ações">
-              <Ellipsis />
-            </Button>
-          </Trigger>
-          <Content align="end">
-            <Item asChild>
-              <Link href="/estoque/lotes">Lotes</Link>
-            </Item>
-            <Item onSelect={() => go('Histórico')}>Histórico</Item>
-            {data.admin &&
-              ['Cadastro', 'Transferência', 'Custos'].map((a) => (
-                <Item key={a} onSelect={() => go(a)}>
-                  {a}
+        <Button variant="outline" onClick={() => go('Histórico')}>
+          <Undo2 />
+          Devoluções
+        </Button>
+      )}
+      <Menu>
+        <Trigger asChild>
+          <Button variant="outline">
+            <ArrowLeftRight />
+            Movimentar
+            <ChevronDown />
+          </Button>
+        </Trigger>
+        <Content align="end">
+          <Item onSelect={() => go('Depósitos')}>Depósitos</Item>
+          <Item asChild>
+            <Link href="/estoque/lotes">Lotes</Link>
+          </Item>
+          {data.manage && <Item onSelect={() => go('Histórico')}>Histórico</Item>}
+          {data.admin &&
+            ['Transferência', 'Custos'].map((a) => (
+              <Item key={a} onSelect={() => go(a)}>
+                {a}
+              </Item>
+            ))}
+        </Content>
+      </Menu>
+      {(data.canReceive || data.admin) && (
+        <div className="inline-flex">
+          <Button disabled={!data.ledger} className="rounded-r-none" onClick={() => go('Receber')}>
+            <PlusCircle />
+            Nova entrada
+          </Button>
+          <Menu>
+            <Trigger asChild>
+              <Button className="rounded-l-none border-l border-white/30 px-2" aria-label="Opções de entrada">
+                <ChevronDown />
+              </Button>
+            </Trigger>
+            <Content align="end">
+              <Item disabled={!data.ledger} onSelect={() => go('Receber')}>
+                Receber produto acabado
+              </Item>
+              {data.admin && (
+                <Item asChild>
+                  <Link href="/produtos/novo">Novo produto</Link>
                 </Item>
-              ))}
-          </Content>
-        </Menu>
+              )}
+              <Item onSelect={() => go('Depósitos')}>Depósitos</Item>
+            </Content>
+          </Menu>
+        </div>
       )}
     </div>
   );
   const details = (l: Lot) => (
     <button
       className="font-medium text-primary hover:underline whitespace-nowrap"
-      onClick={() => go('Detalhes', l.sku, l.code)}
+      onClick={() => {
+        go('Detalhes', l.sku, l.code, undefined, term);
+      }}
     >
       {l.code}
+      {lotsPage && <ChevronRight className="inline size-4" />}
     </button>
   );
   const print = (l: Lot) =>
     data.manage &&
-    l.status === 'active' &&
-    l.remaining > 0 && (
+    canPrintLot(l) && (
       <Button
         size="icon"
         variant="ghost"
@@ -251,42 +348,88 @@ export function Inventory({
       <div className="line-clamp-2 font-medium" title={products.get(l.sku)?.name}>
         {products.get(l.sku)?.name ?? l.sku}
       </div>
-      <small>{l.sku}</small>
+      <small className="block text-muted-foreground">{l.sku}</small>
     </div>
   );
-  const pager = <Pager page={current} size={size} total={rows.size} set={setPage} />;
+  const pager = (
+    <Pager
+      page={current}
+      size={size}
+      total={rows.size}
+      set={setPage}
+      resize={
+        lotsPage
+          ? undefined
+          : (n) => {
+              setSize(n);
+              setPage(1);
+            }
+      }
+    />
+  );
   if (lotsPage)
     return (
-      <div className="mx-auto max-w-screen-2xl space-y-5 sm:px-3">
-        <Link
-          className="inline-flex items-center text-sm text-muted-foreground gap-2 hover:underline"
-          href="/estoque"
-        >
-          <ArrowLeft size={16} />
-          Estoque
-        </Link>
-        <div className="ops-row">
-          <h1 className="text-[1.75rem] font-semibold tracking-tight">Lotes de estoque</h1>
-          {actions}
+      <div className="ops-page">
+        <header className="ops-header">
+          <div className="min-w-0 space-y-1">
+            <Link
+              href="/estoque"
+              className={` inline-flex items-center gap-1.5 text-sm font-medium text-foreground/70 hover:text-foreground`}
+            >
+              <ArrowLeft aria-hidden="true" className="size-4" /> Estoque
+            </Link>
+            <h1 className="ops-title">Lotes de estoque</h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-expanded={scannerOpen}
+              aria-controls={scannerId}
+              onClick={() => setScannerOpen((value) => !value)}
+            >
+              <Barcode aria-hidden="true" className="size-4" /> Bipar lote
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={loading} onClick={reload}>
+              <RefreshCw aria-hidden="true" className={`size-4 ${loading ? 'motion-safe:animate-spin' : ''}`} />{' '}
+              Atualizar
+            </Button>
+          </div>
+        </header>
+
+        <div id={scannerId} hidden={!scannerOpen}>
+          {scannerOpen && (
+            <ScanLotForm
+              onScan={(code) => {
+                const l = data.lots.find((l) => [l.code, l.serial?.toUpperCase()].includes(code));
+                if (l) go('Detalhes', l.sku, l.code, undefined, term);
+                else setScanError('Lote não encontrado.');
+              }}
+            />
+          )}
+          {scanError && <p role="alert">{scanError}</p>}
         </div>
-        <form
-          className="flex flex-wrap items-center gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const l = lots.find((l) => [l.code, l.serial].includes(term.trim()));
-            if (l) go('Detalhes', l.sku, l.code);
-            else setPage(1);
-          }}
+        <section
+          aria-label="Lotes registrados"
+          aria-busy={loading}
+          className="min-w-0 overflow-hidden rounded-lg border bg-card"
         >
-          {searchBox}
-          {deposits}
-          <Button>
-            <Search />
-            Buscar
-          </Button>
-        </form>
-        <section className="ops-panel overflow-hidden">
-          <dl className="grid grid-cols-2 gap-3 p-4 text-sm sm:grid-cols-4">
+          <form
+            className="flex flex-wrap gap-2 border-b p-3 sm:flex-nowrap sm:p-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const l = lots.find((l) => [l.code, l.serial].includes(term.trim()));
+              if (l) go('Detalhes', l.sku, l.code, undefined, term);
+              else setPage(1);
+            }}
+          >
+            {searchBox}
+            {deposits}
+            <Button>Buscar</Button>
+          </form>
+
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 border-b bg-muted/20 px-3 py-2.5 text-xs sm:flex sm:gap-x-6 sm:px-4">
             {[
               ['Lotes carregados', lots.length],
               ['Produtos distintos', new Set(lots.map((l) => l.sku)).size],
@@ -300,9 +443,12 @@ export function Inventory({
             ))}
           </dl>
           <div className="overflow-auto">
-            <table className="ops-grid">
-              <thead>
-                <tr>
+            <Table
+              aria-label="Lotes de estoque"
+              className="[&_td]:px-2.5 [&_td]:py-2 [&_th]:h-9 [&_th]:px-2.5 sm:[&_td]:px-4 sm:[&_th]:px-4"
+            >
+              <TableHeader>
+                <TableRow>
                   {[
                     'Lote',
                     'Documento',
@@ -313,38 +459,45 @@ export function Inventory({
                     'Entrada',
                     '',
                   ].map((c) => (
-                    <th key={c}>{c}</th>
+                    <TableHead className="whitespace-nowrap" key={c}>
+                      {c}
+                    </TableHead>
                   ))}
-                </tr>
-              </thead>
-              <tbody>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {visible.map(([l]) => (
-                  <tr key={l.code}>
-                    <td>
+                  <TableRow key={l.code}>
+                    <TableCell>
                       {details(l)}
-                      <small>{status[l.status]}</small>
-                    </td>
-                    <td>
+                      <small className="block text-muted-foreground">{status[l.status]}</small>
+                    </TableCell>
+                    <TableCell>
                       {l.document || '—'}
-                      <small>{l.opNumber ? 'OP ' + l.opNumber : l.serial}</small>
-                    </td>
-                    <td>
+                      <small className="block text-muted-foreground">
+                        {l.opNumber ? 'OP ' + l.opNumber : l.serial}
+                      </small>
+                    </TableCell>
+                    <TableCell>
                       Dep. {l.deposit}
-                      <small>
+                      <small className="block text-muted-foreground">
                         {l.owner === 'local' ? 'Local' : 'Bling'} · {origin[l.origin]}
                       </small>
-                    </td>
-                    <td>{label(l)}</td>
-                    <td>
+                    </TableCell>
+                    <TableCell>{label(l)}</TableCell>
+                    <TableCell>
                       {l.remaining} / {l.quantity}
-                    </td>
-                    {data.admin && <td className="whitespace-nowrap">{money(cost([l], true))}</td>}
-                    <td>{date(l.created)}</td>
-                    <td>{print(l)}</td>
-                  </tr>
+                    </TableCell>
+                    {data.admin && <TableCell className="whitespace-nowrap">{money(cost([l], true))}
+                      {l.basis === 'production' && <small className="block text-muted-foreground">{l.costing?.time ? 'Custo de produção' : 'Consumo da OP'}</small>}
+                      {l.costing && l.cost == null && <small className="block text-amber-700">{l.costing.items.length ? 'Custo pendente' : 'Sem consumo'}</small>}
+                    </TableCell>}
+                    <TableCell>{date(l.created)}</TableCell>
+                    <TableCell>{print(l)}</TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
           {pager}
         </section>
@@ -374,9 +527,22 @@ export function Inventory({
   );
   const known = lots.filter((l) => l.cost != null);
   const places = new Set(lots.map((l) => l.owner + '-' + l.account + '-' + l.deposit));
+  const stockScope = {
+    products: new Set(lots.map((l) => l.sku)).size,
+    warehouses: places.size,
+    lots: lots.length,
+  };
+  const stockTotals = {
+    quantity: sum(lots),
+    withoutCost: data.admin ? sum(lots) - sum(known) : 0,
+    pending: pending.length + alert.length,
+    value: cost(known),
+  };
+  const averageUnitCost = stockTotals.value != null && sum(known) ? stockTotals.value / sum(known) : null;
+  const hasAttention = stockTotals.withoutCost > 0 || stockTotals.pending > 0;
   return (
-    <div className="space-y-6">
-      <div className="ops-row">
+    <div className="ops-page">
+      <div className="ops-header">
         <div>
           <h1 className="ops-title">Estoque</h1>
           <p className="text-muted-foreground">
@@ -404,35 +570,77 @@ export function Inventory({
           </span>
         </div>
         <TabsContent value="local" className="mt-4 space-y-6">
-          <Metrics
-            values={[
-              ['Unidades em estoque', sum(lots), lots.length + ' lotes ativos'],
-              data.admin
-                ? [
-                    'Valor pelo custo',
-                    money(cost(known)),
-                    known.length + ' de ' + lots.length + ' lotes com custo',
-                  ]
-                : ['Produtos', new Set(lots.map((l) => l.sku)).size, 'SKUs em estoque'],
-              [
-                'Onde está',
-                places.size + ' depósito' + (places.size === 1 ? '' : 's'),
-                sum(lots.filter((l) => l.owner === 'local')) +
-                  ' locais · ' +
-                  sum(lots.filter((l) => l.owner === 'bling')) +
-                  ' sob controle do Bling',
-              ],
-              [
-                'Precisa de atenção',
-                alert.length + pending.length,
-                pending.length + ' entradas pendentes · ' + alert.length + ' SKUs para conferir',
-              ],
-            ]}
-          />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <SummaryCard
+              title="Unidades em estoque"
+              icon={<Package className="h-4 w-4 text-muted-foreground" />}
+              value={Number(stockTotals.quantity)}
+            >
+              {<p className="text-xs text-muted-foreground">em {Number(stockScope.products)} produto(s)</p>}
+            </SummaryCard>
+            {data.admin && (
+              <SummaryCard
+                title="Valor pelo custo"
+                icon={<DollarSign className="h-4 w-4 text-emerald-600" />}
+                value={<span className="text-emerald-600">{money(stockTotals.value)}</span>}
+              >
+                {averageUnitCost !== null && (
+                  <p className="text-xs text-muted-foreground">média {money(averageUnitCost)} por un.</p>
+                )}
+              </SummaryCard>
+            )}
+            <SummaryCard
+              title="Onde está"
+              icon={<Warehouse className="h-4 w-4 text-muted-foreground" />}
+              value={`${Number(stockScope.warehouses)} ${stockScope.warehouses === 1 ? 'depósito' : 'depósitos'}`}
+            >
+              {
+                <p className="text-xs text-muted-foreground">
+                  {Number(stockScope.lots)} {stockScope.lots === 1 ? 'lote' : 'lotes'} com saldo
+                </p>
+              }
+            </SummaryCard>
+            <SummaryCard
+              title="Precisa de atenção"
+              icon={
+                <AlertTriangle
+                  className={cn('h-4 w-4', hasAttention ? 'text-amber-600' : 'text-muted-foreground')}
+                />
+              }
+              className={cn(hasAttention && 'border-amber-300', onlyMissingCost && 'ring-2 ring-primary/30')}
+              value={
+                stockTotals.withoutCost > 0 ? (
+                  <span className="text-amber-600">{Number(stockTotals.withoutCost)} un. sem custo</span>
+                ) : stockTotals.pending > 0 ? (
+                  <span className="text-amber-600">{stockTotals.pending} pendência(s)</span>
+                ) : (
+                  <span className="text-muted-foreground">Tudo certo</span>
+                )
+              }
+            >
+              {stockTotals.withoutCost > 0 && stockTotals.pending > 0 && (
+                <p className="text-xs text-muted-foreground">{stockTotals.pending} pendência(s) de estoque</p>
+              )}
+              {data.admin && !hasAttention && (
+                <p className="text-xs text-muted-foreground">Nenhuma unidade sem custo</p>
+              )}
+              {(stockTotals.withoutCost > 0 || onlyMissingCost) && (
+                <Button
+                  variant="link"
+                  size="sm"
+                  className="h-auto p-0 text-xs"
+                  aria-pressed={onlyMissingCost}
+                  onClick={() => setOnlyMissingCost((value) => !value)}
+                >
+                  {onlyMissingCost ? 'Mostrar tudo' : 'Ver na lista'}
+                </Button>
+              )}
+            </SummaryCard>
+          </div>{' '}
           <section className="ops-panel overflow-hidden rounded-lg shadow-none">
             <div className="ops-row p-6 border-b">
               <div>
-                <h2 className="text-xl font-semibold">Produtos em estoque</h2>
+                <h2 className="text-2xl font-semibold leading-none tracking-tight">Produtos em estoque</h2>
                 <p className="text-sm text-muted-foreground">{rows.size} registros no recorte atual</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -442,16 +650,26 @@ export function Inventory({
                   Filtros{depot ? ' · Dep. ' + depot : source ? ' •' : ''}
                 </Button>
                 {data.manage && (
-                  <Button variant="outline" onClick={() => go('Imprimir')}>
+                  <Button
+                    variant="outline"
+                    disabled={!rows.size}
+                    onClick={() =>
+                      go(
+                        'Imprimir',
+                        '',
+                        '',
+                        [...rows.values()].flat().map((l) => l.code),
+                      )
+                    }
+                  >
                     <Printer />
                     Etiquetas
                   </Button>
                 )}
                 <Menu>
                   <Trigger asChild>
-                    <Button variant="outline">
+                    <Button variant="outline" size="icon" aria-label="Colunas" title="Colunas">
                       <Columns3 />
-                      Colunas
                     </Button>
                   </Trigger>
                   <Content>
@@ -469,13 +687,14 @@ export function Inventory({
                 </Menu>
                 <label className="text-sm font-medium inline-flex items-center gap-2">
                   <Switch
+                    className="order-2"
                     checked={group}
                     onCheckedChange={(v) => {
                       setGroup(v);
                       setPage(1);
                     }}
                   />
-                  Agrupar por produto
+                  <span>Agrupar por produto</span>
                 </label>
               </div>
             </div>
@@ -498,45 +717,65 @@ export function Inventory({
               </div>
             )}
             <div className="overflow-auto">
-              <table className="ops-grid">
-                <thead>
-                  <tr>
-                    <th>Produto / SKU</th>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Imagem</TableHead>
+                    <TableHead>Produto</TableHead>
+                    <TableHead>SKU</TableHead>
                     {columns
                       .slice(0, 4)
                       .filter(show)
                       .map((c) => (
-                        <th key={c}>{c}</th>
+                        <TableHead className="whitespace-nowrap" key={c}>
+                          {c}
+                        </TableHead>
                       ))}
-                    <th>Qtd.</th>
+                    <TableHead>Qtd.</TableHead>
                     {columns
                       .slice(4)
                       .filter(show)
                       .map((c) => (
-                        <th key={c}>{c}</th>
+                        <TableHead className="whitespace-nowrap" key={c}>
+                          {c}
+                        </TableHead>
                       ))}
-                    <th>Ações</th>
-                  </tr>
-                </thead>
-                <tbody>
+                    <TableHead>Ações</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {visible.map((items) => {
                     const l = items[0],
                       total = cost(items),
                       multi = items.length > 1;
                     const url = '/estoque/lotes?sku=' + encodeURIComponent(l.sku) + '&deposito=' + l.deposit;
                     return (
-                      <tr key={l.code}>
-                        <td>{label(l)}</td>
-                        {show('SN') && <td>{multi ? 'Vários' : l.serial || '—'}</td>}
+                      <TableRow key={l.code}>
+                        <TableCell>
+                          <ProductThumbnail size={96} />
+                        </TableCell>
+                        <TableCell className="min-w-52 max-w-sm">
+                          <div className="font-semibold">{products.get(l.sku)?.name ?? l.sku}</div>
+                          <div className="text-xs text-muted-foreground mt-1">
+                            {multi
+                              ? items.length + ' lotes'
+                              : 'Adicionado em ' + new Date(l.created).toLocaleDateString('pt-BR')}
+                          </div>
+                          <span className="inline-block mt-2 rounded-md bg-primary text-primary-foreground px-2 py-0.5 text-xs font-semibold">
+                            Acabado
+                          </span>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{l.sku}</TableCell>
+                        {show('SN') && <TableCell>{multi ? 'Vários' : l.serial || '—'}</TableCell>}
                         {show('Depósito') && (
-                          <td className="whitespace-nowrap">
+                          <TableCell className="whitespace-nowrap">
                             Dep. {l.deposit}
-                            <small>{l.account}</small>
-                          </td>
+                            <small className="block text-muted-foreground">{l.account}</small>
+                          </TableCell>
                         )}
-                        {show('Tipo') && <td>{l.owner === 'local' ? 'Local' : 'Bling'}</td>}
+                        {show('Tipo') && <TableCell>{l.owner === 'local' ? 'Local' : 'Bling'}</TableCell>}
                         {show('Lote') && (
-                          <td>
+                          <TableCell>
                             {multi ? (
                               <Link className="text-primary" href={url}>
                                 {items.length} lotes
@@ -544,18 +783,20 @@ export function Inventory({
                             ) : (
                               details(l)
                             )}
-                          </td>
+                          </TableCell>
                         )}
-                        <td className="font-semibold">{sum(items)}</td>
+                        <TableCell className="font-semibold">{sum(items)}</TableCell>
                         {data.admin && show('Custo Unit.') && (
-                          <td className="whitespace-nowrap">
-                            {money(total == null ? undefined : total / sum(items))}
-                          </td>
+                          <TableCell className="whitespace-nowrap">
+                            {total == null ? '—' : money(total / sum(items))}
+                          </TableCell>
                         )}
                         {data.admin && show('Custo Total') && (
-                          <td className="whitespace-nowrap">{money(total)}</td>
+                          <TableCell className="whitespace-nowrap">
+                            {total == null ? 'Sem custo informado' : money(total)}
+                          </TableCell>
                         )}
-                        <td>
+                        <TableCell>
                           <div className="flex">
                             {!multi && print(l)}
                             <Menu>
@@ -568,17 +809,21 @@ export function Inventory({
                                 <Item asChild>
                                   <Link href={url}>Ver lotes</Link>
                                 </Item>
-                                {data.admin && <Item onSelect={() => go('Cadastro', l.sku)}>Editar produto</Item>}
+                                {data.admin && (
+                                  <Item asChild>
+                                    <Link href={'/produtos/sku~' + encodeURIComponent(l.sku)}>Editar produto</Link>
+                                  </Item>
+                                )}
                                 {data.manage && <Item onSelect={() => go('Histórico', l.sku)}>Histórico</Item>}
                               </Content>
                             </Menu>
                           </div>
-                        </td>
-                      </tr>
+                        </TableCell>
+                      </TableRow>
                     );
                   })}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
             {pager}
           </section>
@@ -627,7 +872,7 @@ export function Inventory({
           </details>
         </TabsContent>
         <TabsContent value="geral" className="mt-4">
-          <EstoqueClient />
+          <EstoqueClient overview={data} />
         </TabsContent>
       </Tabs>
     </div>

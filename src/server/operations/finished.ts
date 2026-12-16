@@ -1,4 +1,5 @@
 import 'server-only';
+import { classifications } from '@/lib/finished/classification';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AccessContext } from '@/server/access/types';
@@ -22,7 +23,10 @@ import { blingGetWithoutRefresh, sendFinishedEntry } from '@/server/integrations
 import { readFinishedCatalog, invalidateProductStockCache } from './stock';
 import { applyMovement, check, productOf, type Evidence } from './finished-ledger';
 import { salesReadRepository } from '@/server/persistence/sales';
-import { countsAsConsumption, CANCELLED_ORDER_STATUS } from '@/server/persistence/demand-eligibility';
+import { notifyOrderUpdates } from './order-updates';
+import { orderIndex, orderProgress, resolveLine } from '@/lib/finished/orders';
+import { cancelled, digest, saleRevision, fulfillment, workflowState } from './orders';
+import { countsAsConsumption } from '@/server/persistence/demand-eligibility';
 
 function sendEnabled() {
   return (
@@ -42,11 +46,18 @@ function rights(ctx: AccessContext) {
     );
   const admin = ctx.actor.role === 'Administrador';
   const manage = admin || ctx.actor.role === 'Operador';
-  return { admin, manage, canPick: manage && page('/vendas'), canReceive: manage && page('/producao/ops'), page };
+  return {
+    admin,
+    manage,
+    canPick: manage && page('/vendas'),
+    canReceive: manage && page('/producao/ops'),
+    page,
+  };
 }
 function redact(e: Movement, admin: boolean) {
-  if (admin) return e;
-  return { ...e, totalCost: undefined, lines: e.lines.map((l) => ({ ...l, unitCost: undefined })) };
+  const safe = { ...e, orderEvent: undefined, saleRevision: undefined, classification: undefined };
+  if (admin) return safe;
+  return { ...safe, totalCost: undefined, lines: e.lines.map((l) => ({ ...l, unitCost: undefined, lineCents: undefined })) };
 }
 export async function overview(ctx: AccessContext, params: URLSearchParams): Promise<Overview> {
   const { page, admin, manage, canPick, canReceive } = rights(ctx);
@@ -79,10 +90,17 @@ export async function overview(ctx: AccessContext, params: URLSearchParams): Pro
   if (!balances) warnings.push('Saldos dos depósitos indisponíveis.');
   const lots = (state?.lots ?? []).map((l) => ({
     ...l,
-    ...(!admin ? { basis: undefined, cost: undefined } : {}),
+    ...(!admin ? { basis: undefined, cost: undefined, lotCents: undefined, costing: undefined } : {}),
     ...(!page('/producao/ops') ? { op: undefined, opNumber: undefined } : {}),
     ...(!manage || catalogOnly ? { document: '', proof: undefined, serial: undefined } : {}),
   }));
+  const tags = classifications(state?.events ?? [], account());
+  const registered = new Map(state?.products.map((p) => [p.sku, p]));
+  const catalog = (items?.catalog ?? []).map((item) => {
+    const p = registered.get(item.sku);
+    const final = p && (!p.blingId || p.blingId === item.id) && !item.conflict;
+    return { ...item, classification: item.conflict || item.ambiguous || item.unkeyed ? 'unknown' as const : final ? 'product' as const : tags.get(item) };
+  });
   return {
     canSend: admin && sendEnabled(),
     admin,
@@ -96,9 +114,11 @@ export async function overview(ctx: AccessContext, params: URLSearchParams): Pro
     events:
       catalogOnly || !manage
         ? []
-        : (state?.events ?? []).filter((e) => !e.order || canPick).map((e) => redact(e, admin)),
+        : (state?.events ?? [])
+            .filter((e) => (!e.order && !e.orderEvent) || canPick)
+            .map((e) => redact(e, admin)),
     sales: [...sales].map(([sku, quantity]) => ({ sku, quantity })),
-    catalog: items?.catalog ?? [],
+    catalog,
     ops: ops ?? [],
     sheets: sheets ?? [],
     warnings,
@@ -120,43 +140,51 @@ function kitParts(state: State, kit: Awaited<ReturnType<typeof verifiedProduct>>
   }
   return [...parts].sort(([a], [b]) => a.localeCompare(b)).map(([sku, quantity]) => ({ sku, quantity }));
 }
-async function requirements(state: State, id: string): Promise<Needed[]> {
+async function requirements(state: State, id: string) {
   const order = (await salesReadRepository.get(id)).data;
   check(
-    String(order.id) === id &&
-      !('deleted' in order && order.deleted) &&
-      order.situacao?.id != null &&
-      !CANCELLED_ORDER_STATUS.has(Number(order.situacao.id)) &&
-      order.itens?.length,
+    String(order.id) === id && !cancelled(order) && order.itens?.length,
     'Pedido cancelado, excluído ou sem itens válidos.',
   );
-  const rows: Needed[] = [];
+  check(!fulfillment(order), 'Pedido já enviado, finalizado ou a cargo do marketplace.');
+  const index = orderIndex(state, account());
+  check(!orderProgress(index, id).picked, 'Pedido já conferido.');
+  const { gate } = workflowState(index, order);
+  check(!gate, gate || 'Revise as etapas em Pedidos.');
+  const needs: Needed[] = [];
   for (const item of order.itens) {
-    const p = productOf(state, item.codigo);
-    check(
-      !p.blingId || !item.produto?.id || p.blingId === Number(item.produto.id),
-      'O pedido diverge do ID do produto.',
-    );
-    check(Number.isSafeInteger(item.quantidade) && item.quantidade > 0, 'Quantidade de venda inválida.');
-    if (p.kind === 'final') {
-      rows.push({ orderSku: p.sku, sku: p.sku, quantity: item.quantidade });
-      continue;
+    const line = resolveLine(order, item, index);
+    check(!line.error, (line.sku || 'Item ' + line.id) + ' · ' + line.error + ' Confira em Pedidos.');
+    const p = index.products.get(line.sku);
+    if (p?.kind === 'virtual') {
+      check(
+        p.blingId && p.account === account() && (!item.produto?.id || p.blingId === Number(item.produto.id)),
+        'Vínculo do kit indisponível.',
+      );
+      const kit = await verifiedProduct(p.sku, p.blingId);
+      const parts = kitParts(state, kit);
+      check(
+        JSON.stringify(parts) === JSON.stringify(p.parts),
+        'Composição alterada. Revise o kit antes do picking.',
+      );
     }
-    check(p.blingId && p.account === account(), 'Vínculo do kit indisponível.');
-    const kit = await verifiedProduct(p.sku, p.blingId);
-    const parts = kitParts(state, kit);
-    check(JSON.stringify(parts) === JSON.stringify(p.parts), 'Composição alterada. Revise o kit antes do picking.');
-    for (const piece of parts)
-      rows.push({ sku: piece.sku, quantity: piece.quantity * item.quantidade, orderSku: p.sku });
+    needs.push(...line.needs);
   }
-  return rows;
+  const sale = saleRevision(order);
+  return { needs, saleRevision: sale, revision: digest([sale, needs]) };
 }
 
 export async function lookup(ctx: AccessContext, term: string) {
   const r = rights(ctx);
   if (!r.canPick) throw new OperationError('FORBIDDEN', 'Acesso à separação indisponível.', 403);
   requireOperation(ctx, 'vendas:read');
-  const code = z.string().trim().min(1).max(60).parse(term);
+  const code = z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .parse(term)
+    .replace(/^BRP-(\d+)$/i, '#$1');
   let id = code;
   if (!code.startsWith('#') && !process.env.FIRESTORE_EMULATOR_HOST) {
     const matches = await createBlingSalesOrderReader(blingGetWithoutRefresh).findByNumber(code);
@@ -164,16 +192,35 @@ export async function lookup(ctx: AccessContext, term: string) {
     id = String(matches[0].blingId);
   } else id = code.replace(/^#/, '');
   check(/^[1-9]\d{0,18}$/.test(id), 'ID do pedido inválido.');
-  return { order: id, needs: await requirements(await finished.load(false), id) };
+  return { order: id, ...(await requirements(await finished.load(), id)) };
 }
 
 async function evidence(state: State, c: Command): Promise<Evidence> {
   const proof: Evidence = { account: account() };
+  if (c.action === 'classify') {
+    const { catalog } = await readFinishedCatalog(true);
+    const rows = new Map(catalog.map((item) => [item.id, item]));
+    for (const { id, sku } of c.items) {
+      const row = rows.get(id);
+      check(row && row.sku === sku && !row.ambiguous && !row.conflict && !row.unkeyed,
+        'Confira o ID e o SKU de cada item. Códigos ausentes, alterados ou repetidos exigem revisão.');
+    }
+    return proof;
+  }
   if (c.action === 'pick') {
-    proof.needs = await requirements(state, c.order);
+    const expected = await requirements(state, c.order);
+    const legacy = c.revision === undefined && expected.needs.every((n) => !n.lineId);
+    check(
+      legacy || c.revision === expected.revision,
+      'O pedido ou o vínculo mudou. Abra o pedido novamente.',
+    );
+    proof.needs = expected.needs;
+    proof.saleRevision = expected.saleRevision;
     const requested = new Map<string, number>();
     for (const row of proof.needs) requested.set(row.sku, (requested.get(row.sku) ?? 0) + row.quantity);
-    const tracked = [...requested.keys()].map((sku) => productOf(state, sku)).filter((p) => p.owner === 'bling');
+    const tracked = [...requested.keys()]
+      .map((sku) => productOf(state, sku))
+      .filter((p) => p.owner === 'bling');
     const balances = await deposits(tracked);
     for (const p of tracked) {
       check(p.blingId && p.account === account(), 'Conta ou vínculo divergente.');
@@ -191,7 +238,7 @@ async function evidence(state: State, c: Command): Promise<Evidence> {
     }
     if (tracked.length) {
       const current = await requirements(state, c.order);
-      check(JSON.stringify(current) === JSON.stringify(proof.needs), 'O pedido mudou durante a conferência.');
+      check(current.revision === expected.revision, 'O pedido mudou durante a conferência.');
     }
     return proof;
   }
@@ -227,7 +274,12 @@ async function evidence(state: State, c: Command): Promise<Evidence> {
       check(proof.balance?.physical === 0, 'Concilie a saída do depósito de origem no Bling primeiro.');
   }
   if (c.action === 'cancelTransfer' && p.owner === 'local' && p.transit?.owner === 'bling') {
-    const destination = await readBalance({ ...p, owner: 'bling', account: account(), deposit: p.transit.deposit });
+    const destination = await readBalance({
+      ...p,
+      owner: 'bling',
+      account: account(),
+      deposit: p.transit.deposit,
+    });
     check(destination?.physical === 0, 'Concilie o destino no Bling antes de cancelar.');
   }
   if (c.action === 'transfer' && c.owner === 'bling')
@@ -235,7 +287,9 @@ async function evidence(state: State, c: Command): Promise<Evidence> {
   return proof;
 }
 
-const input = z.object({ request: z.string().uuid(), version: z.number().int().nonnegative(), command }).strict();
+const input = z
+  .object({ request: z.string().uuid(), version: z.number().int().nonnegative(), command })
+  .strict();
 export async function move(ctx: AccessContext, raw: unknown) {
   const r = rights(ctx);
   if (!r.manage) throw new OperationError('FORBIDDEN', 'Sem permissão para movimentar estoque.', 403);
@@ -246,11 +300,13 @@ export async function move(ctx: AccessContext, raw: unknown) {
     requireWebPage(ctx, '/vendas');
     requireOperation(ctx, 'vendas:read');
   }
-  if (c.action === 'send' && !sendEnabled()) throw new OperationError('DISABLED', 'Envio ao ERP desativado.', 403);
+  if (c.action === 'send' && !sendEnabled())
+    throw new OperationError('DISABLED', 'Envio ao ERP desativado.', 403);
   const privileged =
     [
       'send',
       'configure',
+      'classify',
       'resolve',
       'startTransfer',
       'cancelTransfer',
@@ -262,7 +318,7 @@ export async function move(ctx: AccessContext, raw: unknown) {
     (c.action === 'receive' && (c.cost !== undefined || c.origin !== 'production'));
   if ((privileged && !r.admin) || (c.action === 'receive' && c.origin === 'production' && !r.canReceive))
     throw new OperationError('FORBIDDEN', 'Operação restrita à gestão autorizada.', 403);
-  if (c.action === 'configure') requireWebPage(ctx, '/produtos');
+  if (c.action === 'configure' || c.action === 'classify') requireWebPage(ctx, '/produtos');
   const user = ctx.actor.userId;
   const fingerprint = createHash('sha256')
     .update(JSON.stringify([user, c]))
@@ -270,7 +326,7 @@ export async function move(ctx: AccessContext, raw: unknown) {
   // Revalida o pedido ao finalizar. Nenhum envio ao ERP acontece dentro da transação.
   const prior = await finished.replay(request, fingerprint);
   if (prior) return { event: redact(prior, r.admin), replayed: true };
-  const snapshot = await finished.load(false);
+  const snapshot = await finished.load(c.action === 'pick');
   const verified = await evidence(snapshot, c);
   const result = await finished.write(
     { request, version, user, fingerprint, op: c.action === 'receive' ? c.op : undefined },
@@ -279,6 +335,7 @@ export async function move(ctx: AccessContext, raw: unknown) {
       return applyMovement(state, c, request, user, { ...verified, op });
     },
   );
+  if (!result.replayed) notifyOrderUpdates();
   if (c.action === 'send' && !result.replayed) {
     const lot = snapshot.lots.find((l) => l.code === c.lot)!;
     try {
@@ -293,7 +350,8 @@ export async function move(ctx: AccessContext, raw: unknown) {
       result.event.note = 'Lançamento ' + proofId + ' recebido. Concilie o saldo antes de ativar o lote.';
       await invalidateProductStockCache().catch(() => undefined);
     } catch {
-      result.event.note = 'Resultado incerto. Confira o lote no Bling antes de conciliar. O envio não será repetido.';
+      result.event.note =
+        'Resultado incerto. Confira o lote no Bling antes de conciliar. O envio não será repetido.';
     }
     // O registro do retorno é independente. Falha de persistência nunca repete o POST.
     const response = { ...result.event, id: randomUUID(), at: new Date().toISOString(), ref: request };

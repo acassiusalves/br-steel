@@ -1,5 +1,6 @@
 import 'server-only';
 import { z } from 'zod';
+import { materialError } from '@/lib/pcp/sheet-materials';
 import type { AccessContext } from '@/server/access/types';
 import type { EngineeringRepository } from '@/server/persistence/pcp-engineering-contract';
 import { engineeringRepository } from '@/server/persistence/pcp-engineering';
@@ -22,7 +23,9 @@ const lineSchema = z.object({
   phases: z.array(z.object({ id: uuid.optional(), name, asksBadge: z.boolean().optional() }).strict()).min(1).max(50)
     .refine(list => new Set(list.map(p => p.name.toLowerCase())).size === list.length, 'Fases com nomes repetidos.'),
 }).strict();
+const hourlyRate = z.number().finite().min(0).max(999999.9999).refine(v => Number(v.toFixed(4)) === v);
 const operationSchema = z.object({
+  hourlyRates: z.object({ labor: hourlyRate, energy: hourlyRate, overhead: hourlyRate }).strict().nullable().optional(),
   code: z.string().trim().min(1).max(50), name, phaseId: uuid, position: z.number().int().min(0).max(1000),
   predecessorId: uuid.nullable(), location: z.enum(['interno', 'externo']),
   classification: z.string().trim().min(1).max(100).nullable(), defaultWorkerId: uuid.nullable(), active: z.boolean(),
@@ -49,6 +52,14 @@ const holidaySchema = z.object({ day: dateSchema, name }).strict();
 const lossReasonSchema = z.object({ name, active: z.boolean() }).strict();
 const quantity = z.number().finite().positive().max(1_000_000);
 const sheetSchema = z.object({
+  lossPercent: z.number().finite().min(0).lt(100).optional(),
+  revision: z.string().regex(/^\d+$/).max(25).optional(),
+  materials: z.array(z.object({
+    plannedCost: z.number().finite().positive().max(100000000).refine(n => Number(n.toFixed(8)) === n).optional(),
+    ref: z.string().min(1).max(500), sku: z.string().trim().min(1).max(200),
+    name: z.string().trim().max(500), unit: z.string().trim().min(1).max(20),
+    quantity, operationId: uuid.nullable(),
+  }).strict()).max(200).optional(),
   code: z.string().trim().min(1).max(50), sku: z.string().trim().min(1).max(100), name: z.string().trim().min(1).max(300),
   status: z.enum(['aberto', 'aberto_avulso', 'bloqueado', 'suspenso', 'versao_revisada', 'fechado', 'amostra']),
   baseQuantity: quantity, lineId: uuid.nullable(),
@@ -89,7 +100,11 @@ export function createEngineeringOperations(repository: EngineeringRepository, a
   return {
     async readEngineering(ctx: AccessContext) {
       requireOperation(ctx, 'producao:read', ENGINEERING_PAGE);
-      return repository.read();
+      const response = await repository.read();
+      if (ctx.actor.role === 'Administrador') return response;
+      return { ...response, data: { ...response.data, operations: response.data.operations.map(operation => ({
+        ...operation, hourlyRates: undefined,
+      })) } };
     },
     async saveLine(ctx: AccessContext, id: unknown, input: unknown) {
       const actor = write(ctx); return repository.saveLine(idInput.parse(id), lineSchema.parse(input), actor);
@@ -142,10 +157,23 @@ export function createEngineeringOperations(repository: EngineeringRepository, a
     },
     async getSheet(ctx: AccessContext, id: unknown) {
       requireOperation(ctx, 'producao:read', ENGINEERING_PAGE);
-      return repository.getSheet(uuid.parse(id));
+      const response = await repository.getSheet(uuid.parse(id));
+      if (ctx.actor.role === 'Administrador') return response;
+      return { ...response, data: { ...response.data,
+        materials: response.data.materials?.map(item => ({ ...item, plannedCost: undefined })),
+      } };
     },
     async saveSheet(ctx: AccessContext, id: unknown, input: unknown) {
-      const actor = write(ctx); return repository.saveSheet(idInput.parse(id), sheetSchema.parse(input), actor);
+      const actor = write(ctx);
+      const sheetId = idInput.parse(id);
+      const sheet = sheetSchema.parse(input);
+      const issue = materialError(sheet);
+      if (issue) throw new OperationError('INVALID_INPUT', issue);
+      if (sheet.materials?.length) {
+        const { validateSheetMaterials } = await import('./engineering-materials');
+        await validateSheetMaterials(ctx, sheet);
+      }
+      return repository.saveSheet(sheetId, sheet, actor);
     },
     async saveLossReason(ctx: AccessContext, id: unknown, input: unknown) {
       const actor = write(ctx); return repository.saveLossReason(idInput.parse(id), lossReasonSchema.parse(input), actor);

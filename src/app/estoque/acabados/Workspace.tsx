@@ -1,27 +1,36 @@
 'use client';
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui-v2/dialog';
 import { Inventory, Depots } from './Inventory';
 import { usePathname, useRouter } from 'next/navigation';
 import { useSearchParams } from 'next/navigation';
 import { RefreshCw, Printer } from 'lucide-react';
 import DashboardLayout from '@/components/dashboard-layout';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { actionNames, average, type Overview } from '@/lib/finished/model';
+import { Button } from '@/components/ui-v2/button';
+import { Input } from '@/components/ui-v2/input';
+import { actionNames, average, canPrintLot, type Overview } from '@/lib/finished/model';
 import { date, money, api, Field, val } from './controls';
+import { MaterialCostSummary } from '@/components/production/MaterialCostSummary';
 import { Register, Receiving, Transfer } from './Receiving';
 import { useMovement } from './useMovement';
 import { History } from './History';
 import { Picking } from './Picking';
 import { Labels } from './Labels';
+import { OrderLabels } from './OrderLabels';
 
 const paths: Record<string, string> = { Lotes: '/estoque/lotes', Picking: '/picking', Etiquetas: '/etiquetas' };
 export function StockWorkspace() {
   const params = useSearchParams(),
     path = usePathname(),
     router = useRouter();
-  const area = params.get('area') ?? '';
+  const detailPage = path === '/estoque/lotes/detalhes';
+  const area =
+    params.get('area') ??
+    (detailPage
+      ? 'Detalhes'
+      : path === '/etiquetas' && (params.get('sku') || params.get('lote'))
+        ? 'Imprimir'
+        : '');
   const legacy =
     path === '/estoque' && params.get('tab') === 'acabados' && Object.hasOwn(paths, area) && paths[area];
   useEffect(() => {
@@ -65,18 +74,49 @@ export function StockWorkspace() {
     void load();
   }, [load]);
   useEffect(() => {
+    const changes = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('brsteel-catalog-classification');
+    if (changes) changes.onmessage = () => {
+      if (!sending.current && !area && view !== 'Picking') void load();
+    };
+    const receipts = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('brsteel-pcp-acabados');
+    if (receipts) receipts.onmessage = () => {
+      if (!sending.current && !area && view !== 'Picking') void load();
+    };
     const update = window.setInterval(() => {
       if (!document.hidden && !sending.current && !area && view !== 'Picking') void load();
     }, 300000);
-    return () => window.clearInterval(update);
+    return () => {
+      changes?.close();
+      receipts?.close();
+      window.clearInterval(update);
+    };
   }, [load, area, view, sending]);
   const error = readError || writeError;
 
   const props = data && { data, sku, select, save };
-  function go(next: string, value = '', code = '') {
+  const [scope, setScope] = useState<string[]>();
+  function go(next: string, value = '', code = '', codes?: string[], search?: string) {
+    setScope(codes);
     setNotice('');
     setError('');
     const query = new URLSearchParams(params.toString());
+    if (next === 'Detalhes') {
+      if (search !== undefined) query.set('q', search);
+      else if (query.has('sku')) query.set('q', query.get('sku')!);
+      if (path === '/estoque') query.set('voltar', 'estoque');
+
+      query.delete('area');
+      query.delete('sku');
+      query.set('lote', code);
+      router.push('/estoque/lotes/detalhes?' + query);
+      return;
+    }
+    if (detailPage && !next) {
+      query.delete('area');
+      query.delete('sku');
+      router.replace('/estoque/lotes/detalhes?' + query);
+      return;
+    }
     if (query.get('tab') === 'acabados') query.delete('tab');
     if (!area && query.has('sku')) query.set('q', query.get('sku')!);
     if (next) query.set('area', next);
@@ -152,11 +192,142 @@ export function StockWorkspace() {
       (area === 'Receber' && (data.admin || data.canReceive)) ||
       (['Imprimir', 'Histórico'].includes(area) && data.manage) ||
       (['Cadastro', 'Custos', 'Transferência'].includes(area) && data.admin));
-  const modal = !!data && Object.hasOwn(titles, area) && (view === 'Lotes' || view === 'Saldos');
+  const details = data && props && (
+    <fieldset disabled={busy || !data.ledger} className="ops-page">
+      <Button
+        variant="link"
+        className="px-0"
+        onClick={() => {
+          const q = new URLSearchParams(params);
+          q.delete('lote');
+          q.delete('area');
+          const fromStock = q.get('voltar') === 'estoque';
+          q.delete('voltar');
+          router.push((fromStock ? '/estoque?' : '/estoque/lotes?') + q);
+        }}
+      >
+        ← {params.get('voltar') === 'estoque' ? 'Estoque' : 'Lotes de estoque'}
+      </Button>
+      <h1 className="ops-title">Lote {lot}</h1>
+      <section className="rounded-lg border bg-card p-5">
+        {!lots.length && <p>Lote não encontrado.</p>}
+        {lots.map((l) => (
+          <div key={l.code} className="border-t py-3 text-sm">
+            <div>
+              <b>{l.sku}</b> · {l.code} · {l.remaining}/{l.quantity} un. ·{' '}
+              {l.status === 'active' ? 'Ativo' : l.status === 'pending' ? 'Aguardando Bling' : 'Anulado'}{' '}
+              {l.opNumber ? ' · OP ' + l.opNumber : ''}
+            </div>
+            <div className="my-3 space-y-2 rounded-md bg-muted p-4">
+              <p>
+                {date(l.created)} · {l.owner} · Dep. {l.deposit} · {l.document} {l.proof}{' '}
+                {l.serial && ' · SN ' + l.serial}
+              </p>
+              {data.admin && (
+                <>
+                  <p>
+                    Custo unitário {money(l.cost)}{' '}
+                    {l.basis === 'bling' ? '(referência Bling)' : l.basis === 'manual' ? '(informado)' :
+                      l.basis === 'production' ? (l.costing?.time ? '(produção, arredondado)' : '(consumo da OP, arredondado)') : ''}
+                  </p>
+                  {l.costing && <MaterialCostSummary cost={l.costing} lotCents={l.lotCents} />}
+                  {l.automatic && !l.costing && <p>Sem registro de custo dos insumos na entrada.</p>}
+                </>
+              )}
+              {data.manage && (
+                <Button size="sm" variant="outline" onClick={() => go('Histórico', '', l.code)}>
+                  Rastrear lote
+                </Button>
+              )}
+              {data.manage && canPrintLot(l) && (
+                <Button size="sm" className="ml-2" onClick={() => go('Imprimir', l.sku, l.code)}>
+                  <Printer />
+                  Etiquetas
+                </Button>
+              )}
+              {data.canSend && l.status === 'pending' && !l.sentAt && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const confirmation = window.prompt(
+                      'Esta entrada REAL acrescenta ' +
+                        l.quantity +
+                        ' unidades de ' +
+                        l.sku +
+                        ' no depósito ' +
+                        l.deposit +
+                        ' da conta ' +
+                        l.account +
+                        '. Se já foi lançada, use somente a conciliação. Digite ENVIAR ' +
+                        l.code,
+                    );
+                    if (confirmation) void save({ action: 'send', lot: l.code, confirmation });
+                  }}
+                >
+                  Enviar entrada ao Bling
+                </Button>
+              )}
+              {l.sentAt && <p>Tentativa de envio em {date(l.sentAt)}. Consulte o código do lote no Bling.</p>}
+              {data.admin && l.status !== 'void' && (
+                <form
+                  className="flex flex-wrap items-end gap-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const f = new FormData(e.currentTarget),
+                      document = val(f, 'document');
+                    if (l.status === 'pending')
+                      void save({
+                        action: 'resolve',
+                        lot: l.code,
+                        confirmed: (e.nativeEvent as SubmitEvent).submitter?.id !== 'void-' + l.code,
+                        document,
+                      });
+                    else
+                      void save({
+                        action: 'count',
+                        lot: l.code,
+                        quantity: Number(f.get('count')),
+                        document,
+                      });
+                  }}
+                >
+                  {l.status === 'active' && (
+                    <Field name="count" label="Contagem física do lote" type="number" min={0} max={l.quantity} />
+                  )}
+                  <Field
+                    name="document"
+                    label={
+                      l.status === 'pending'
+                        ? 'Comprovante do ERP ou motivo da anulação'
+                        : 'Referência do inventário'
+                    }
+                  />
+                  <Button>
+                    {l.status === 'pending' ? 'Confirmar entrada já lançada' : 'Conciliar inventário'}
+                  </Button>
+                  {l.status === 'pending' && (
+                    <Button variant="destructive" id={'void-' + l.code}>
+                      Anular pendência
+                    </Button>
+                  )}
+                </form>
+              )}
+            </div>
+          </div>
+        ))}
+      </section>
+    </fieldset>
+  );
+  const modal =
+    !!data &&
+    area !== 'Detalhes' &&
+    area !== 'Imprimir' &&
+    Object.hasOwn(titles, area) &&
+    (view === 'Lotes' || view === 'Saldos');
   return (
-    <DashboardLayout>
-      <main className="ops-page">
-        {!modal && feedback}
+    <DashboardLayout contentClassName="ops-shell text-foreground">
+      <div className="ops-page">
+        {!modal && area !== 'Imprimir' && feedback}
         {!data &&
           (!error ? (
             <p role="status">Consultando estoque…</p>
@@ -176,7 +347,9 @@ export function StockWorkspace() {
                 </p>
               ))}
             <fieldset disabled={busy} className="min-w-0">
-              {view === 'Picking' ? (
+              {detailPage || area === 'Detalhes' ? (
+                details
+              ) : view === 'Picking' ? (
                 data.canPick ? (
                   <Picking {...props} />
                 ) : (
@@ -184,7 +357,7 @@ export function StockWorkspace() {
                 )
               ) : view === 'Etiquetas' ? (
                 data.manage ? (
-                  <Labels {...props} initialLot={lot} standalone />
+                  <OrderLabels {...props} feedback={feedback} open={() => go('Imprimir')} />
                 ) : (
                   <p>Sem permissão para etiquetas.</p>
                 )
@@ -192,6 +365,18 @@ export function StockWorkspace() {
                 <Inventory {...props} lotsPage={view === 'Lotes'} refresh={load} go={go} />
               )}
             </fieldset>
+            {area === 'Imprimir' && data.manage && (
+              <Labels
+                {...props}
+                sku={initial}
+                initialLot={lot}
+                close={() => {
+                  if (!busy) go('');
+                }}
+                scope={scope}
+                feedback={feedback}
+              />
+            )}
             {modal && (
               <Dialog
                 open
@@ -210,8 +395,7 @@ export function StockWorkspace() {
                   ) : (
                     <fieldset disabled={busy || !data.ledger} className="min-w-0 space-y-4">
                       {area === 'Depósitos' && <Depots data={data} />}
-                      {area === 'Imprimir' && <Labels {...props} sku={initial} initialLot={lot} />}
-                      {area === 'Detalhes' && !lots.length && <p>Lote não encontrado.</p>}
+
                       {list && (
                         <Input
                           aria-label="Pesquisar"
@@ -256,7 +440,7 @@ export function StockWorkspace() {
                                 {rows.map((l) => (
                                   <p key={l.code}>
                                     {l.code} · {money(l.cost)}{' '}
-                                    {l.basis === 'manual' ? 'informado' : l.basis === 'bling' ? 'Bling' : ''}
+                                    {l.basis === 'manual' ? 'informado' : l.basis === 'bling' ? 'Bling' : l.basis === 'production' ? (l.costing?.time ? 'custo de produção' : 'consumo da OP') : l.costing ? 'custo pendente' : ''}
                                   </p>
                                 ))}
                               </div>
@@ -264,132 +448,13 @@ export function StockWorkspace() {
                                 Picking acumulado antes de devoluções
                                 <p>
                                   {picked.length && picked.every((l) => l.unitCost != null)
-                                    ? money(picked.reduce((n, l) => n + l.unitCost! * l.quantity, 0))
+                                    ? money(picked.reduce((n, l) => n + (l.lineCents ?? Math.round(l.unitCost! * 100) * l.quantity), 0) / 100)
                                     : '—'}
                                 </p>
                               </div>
                             </div>
                           );
                         })}
-                      {area === 'Detalhes' &&
-                        lots.slice(start, start + size).map((l) => (
-                          <div key={l.code} className="border-t py-3 text-sm">
-                            <div>
-                              <b>{l.sku}</b> · {l.code} · {l.remaining}/{l.quantity} un. ·{' '}
-                              {l.status === 'active'
-                                ? 'Ativo'
-                                : l.status === 'pending'
-                                  ? 'Aguardando Bling'
-                                  : 'Anulado'}{' '}
-                              {l.opNumber ? ' · OP ' + l.opNumber : ''}
-                            </div>
-                            <div className="my-3 space-y-2 rounded-md bg-muted p-4">
-                              <p>
-                                {date(l.created)} · {l.owner} · Dep. {l.deposit} · {l.document} {l.proof}{' '}
-                                {l.serial && ' · SN ' + l.serial}
-                              </p>
-                              {data.admin && (
-                                <p>
-                                  Custo unitário {money(l.cost)}{' '}
-                                  {l.basis === 'bling'
-                                    ? '(referência Bling)'
-                                    : l.basis === 'manual'
-                                      ? '(informado)'
-                                      : ''}
-                                </p>
-                              )}
-                              {data.manage && (
-                                <Button size="sm" variant="outline" onClick={() => go('Histórico', '', l.code)}>
-                                  Rastrear lote
-                                </Button>
-                              )}
-                              {data.manage && l.status === 'active' && l.remaining > 0 && (
-                                <Button size="sm" className="ml-2" onClick={() => go('Imprimir', l.sku, l.code)}>
-                                  <Printer />
-                                  Etiquetas
-                                </Button>
-                              )}
-                              {data.canSend && l.status === 'pending' && !l.sentAt && (
-                                <Button
-                                  variant="outline"
-                                  onClick={() => {
-                                    const confirmation = window.prompt(
-                                      'Esta entrada REAL acrescenta ' +
-                                        l.quantity +
-                                        ' unidades de ' +
-                                        l.sku +
-                                        ' no depósito ' +
-                                        l.deposit +
-                                        ' da conta ' +
-                                        l.account +
-                                        '. Se já foi lançada, use somente a conciliação. Digite ENVIAR ' +
-                                        l.code,
-                                    );
-                                    if (confirmation) void save({ action: 'send', lot: l.code, confirmation });
-                                  }}
-                                >
-                                  Enviar entrada ao Bling
-                                </Button>
-                              )}
-                              {l.sentAt && (
-                                <p>Tentativa de envio em {date(l.sentAt)}. Consulte o código do lote no Bling.</p>
-                              )}
-                              {data.admin && l.status !== 'void' && (
-                                <form
-                                  className="flex flex-wrap items-end gap-3"
-                                  onSubmit={(e) => {
-                                    e.preventDefault();
-                                    const f = new FormData(e.currentTarget),
-                                      document = val(f, 'document');
-                                    if (l.status === 'pending')
-                                      void save({
-                                        action: 'resolve',
-                                        lot: l.code,
-                                        confirmed:
-                                          (e.nativeEvent as SubmitEvent).submitter?.id !== 'void-' + l.code,
-                                        document,
-                                      });
-                                    else
-                                      void save({
-                                        action: 'count',
-                                        lot: l.code,
-                                        quantity: Number(f.get('count')),
-                                        document,
-                                      });
-                                  }}
-                                >
-                                  {l.status === 'active' && (
-                                    <Field
-                                      name="count"
-                                      label="Contagem física do lote"
-                                      type="number"
-                                      min={0}
-                                      max={l.quantity}
-                                    />
-                                  )}
-                                  <Field
-                                    name="document"
-                                    label={
-                                      l.status === 'pending'
-                                        ? 'Comprovante do ERP ou motivo da anulação'
-                                        : 'Referência do inventário'
-                                    }
-                                  />
-                                  <Button>
-                                    {l.status === 'pending'
-                                      ? 'Confirmar entrada já lançada'
-                                      : 'Conciliar inventário'}
-                                  </Button>
-                                  {l.status === 'pending' && (
-                                    <Button variant="destructive" id={'void-' + l.code}>
-                                      Anular pendência
-                                    </Button>
-                                  )}
-                                </form>
-                              )}
-                            </div>
-                          </div>
-                        ))}
                       {area === 'Histórico' &&
                         events
                           .slice(start, start + size)
@@ -423,7 +488,7 @@ export function StockWorkspace() {
             )}
           </>
         )}
-      </main>
+      </div>
     </DashboardLayout>
   );
 }

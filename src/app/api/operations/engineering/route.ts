@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { requireWebContext } from '@/server/operations/context';
 import { operationJson, readOperationBody } from '@/server/operations/http';
+import { sheetCatalog } from '@/server/operations/engineering-materials';
 import { engineering as e } from '@/server/operations/engineering';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,7 +12,8 @@ export async function GET(request: Request) {
   return operationJson(async () => {
     const ctx = await requireWebContext(request);
     const params = new URL(request.url).searchParams;
-    const view = z.enum(['engineering', 'sheets', 'sheet']).parse(params.get('view') ?? 'engineering');
+    const view = z.enum(['engineering', 'sheets', 'sheet', 'sheetCatalog']).parse(params.get('view') ?? 'engineering');
+    if (view === 'sheetCatalog') return sheetCatalog(ctx);
     if (view === 'sheets') return e.listSheets(ctx);
     if (view === 'sheet') return e.getSheet(ctx, params.get('id'));
     return e.readEngineering(ctx);

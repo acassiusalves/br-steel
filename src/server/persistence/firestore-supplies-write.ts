@@ -2,8 +2,8 @@ import 'server-only';
 import { createHash } from 'node:crypto';
 import { adminDb } from '@/lib/firebase-admin';
 import { OperationError, result } from '@/server/operations/common';
-import type { MovementInput, SuppliesWriteRepository, SupplyFields } from './supplies-write-contract';
-import { validateLimits } from './supplies-write-contract';
+import type { LinkedSupply, MovementInput, SourceChange, SuppliesWriteRepository, SupplyFields } from './supplies-write-contract';
+import { validateDebit, validateLimits, requireLocalBalance, sourcePatch } from './supplies-write-contract';
 import type { WriteActor } from './write-audit';
 
 const keyRef = (sku: string) => adminDb.collection('supplyCodes').doc(createHash('sha256').update(sku).digest('hex'));
@@ -15,7 +15,7 @@ async function findBySku(sku: string) {
   return matches.docs.map(doc => doc.id);
 }
 
-async function create(input: SupplyFields, actor: WriteActor) {
+async function create(input: SupplyFields | LinkedSupply, actor: WriteActor) {
   const ref = adminDb.collection('supplies').doc(), code = keyRef(input.codigo);
   await adminDb.runTransaction(async tx => {
     const [key, existing] = await Promise.all([tx.get(code), tx.get(adminDb.collection('supplies').where('codigo', '==', input.codigo).limit(1))]);
@@ -26,7 +26,7 @@ async function create(input: SupplyFields, actor: WriteActor) {
   return result({ id: ref.id });
 }
 
-async function update(id: string, input: Partial<SupplyFields>, actor: WriteActor) {
+async function update(id: string, input: Partial<SupplyFields>, actor: WriteActor, change?: SourceChange) {
   const ref = adminDb.collection('supplies').doc(id);
   await adminDb.runTransaction(async tx => {
     const doc = await tx.get(ref); if (!doc.exists) throw notFound(); const existing = doc.data()!;
@@ -37,7 +37,7 @@ async function update(id: string, input: Partial<SupplyFields>, actor: WriteActo
       if (existing.codigo) tx.delete(keyRef(existing.codigo));
       tx.set(keyRef(input.codigo), { supplyId: id });
     }
-    tx.update(ref, { ...input, updatedAt: new Date().toISOString(), updatedBy: actor.userId });
+    tx.update(ref, { ...input, ...sourcePatch(existing, input, change), updatedAt: new Date().toISOString(), updatedBy: actor.userId });
   });
   return result({ id });
 }
@@ -47,6 +47,7 @@ async function remove(id: string) {
   await adminDb.runTransaction(async tx => {
     const [doc, history] = await Promise.all([tx.get(ref), tx.get(adminDb.collection('inventoryMovements').where('supplyId', '==', id).limit(1))]);
     if (!doc.exists) throw notFound();
+    requireLocalBalance(doc.data()!);
     if (!history.empty || (doc.data()?.estoqueAtual ?? 0) !== 0) throw new OperationError('SUPPLY_IN_USE', 'Não é possível excluir um insumo com saldo ou histórico de movimentações.', 409);
     tx.delete(ref); if (doc.data()?.codigo) tx.delete(keyRef(doc.data()!.codigo));
   });
@@ -54,11 +55,24 @@ async function remove(id: string) {
 }
 
 async function recordMovement(input: MovementInput, actor: WriteActor) {
-  const supply = adminDb.collection('supplies').doc(input.supplyId), movement = adminDb.collection('inventoryMovements').doc();
+  const supply = adminDb.collection('supplies').doc(input.supplyId), movement = input.production
+    ? adminDb.collection('inventoryMovements').doc(input.production.id) : adminDb.collection('inventoryMovements').doc();
   const newStock = await adminDb.runTransaction(async tx => {
-    const doc = await tx.get(supply); if (!doc.exists) throw notFound(); const current = doc.data()?.estoqueAtual ?? 0;
+    if (input.production) {
+      const previous = await tx.get(movement);
+      if (previous.exists) {
+        const data = previous.data()!;
+        if (data.production?.orderId !== input.production.orderId || data.supplyId !== input.supplyId || data.quantity !== input.quantity)
+          throw new OperationError('STALE', 'Movimentação de produção divergente.', 409);
+        return data.balanceAfter;
+      }
+    }
+    const doc = await tx.get(supply); if (!doc.exists) throw notFound();
+    requireLocalBalance(doc.data()!);
+    validateDebit(doc.data()!, input);
+    const current = doc.data()?.estoqueAtual ?? 0;
     if (typeof current !== 'number' || !Number.isFinite(current)) throw new OperationError('INVALID_BALANCE', 'Saldo cadastrado inválido.');
-    const balance = current + (input.type === 'entrada' ? input.quantity : -input.quantity);
+    const balance = input.production ? Number((current - input.quantity).toFixed(8)) : current + (input.type === 'entrada' ? input.quantity : -input.quantity);
     if (!Number.isFinite(balance) || Math.abs(balance) > 1e12) throw new OperationError('INVALID_BALANCE', 'Saldo fora do limite permitido.');
     const createdAt = new Date().toISOString();
     tx.update(supply, { estoqueAtual: balance, updatedAt: createdAt, updatedBy: actor.userId });

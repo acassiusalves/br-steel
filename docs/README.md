@@ -13,6 +13,7 @@
 ## Fábrica
 
 - [Produtos, estoque de acabados e picking](estoque-acabados.md) cobre os controles de saldo, a operação e a validação local.
+- [Liberação de acabados, pedidos e custos de produção](liberacao-acabados-pcp.md) reúne pré-requisitos, sequência de migrações, conferências e reversão.
 
 ## Mercado Livre
 

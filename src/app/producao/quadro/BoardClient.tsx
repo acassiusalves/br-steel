@@ -2,6 +2,10 @@
 
 import * as React from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
+import { Printer } from 'lucide-react';
+import { notifySupplyChange } from '@/app/insumos/mirror';
+import { MaterialDialog } from '../ops/MaterialNeeds';
 import { ArrowRight, ChevronDown, ChevronUp, Flame, IdCard, Loader2, Lock, LogOut, Pause, Play, Search, Square, Trash2 } from 'lucide-react';
 import DashboardLayout from '@/components/dashboard-layout';
 import { useToast } from '@/hooks/use-toast';
@@ -86,6 +90,24 @@ function CardView({ card, board, busy, act, openFinish, openMove, openClose, sel
         {card.steps.map(s => <span key={s.id} title={`${s.operationName}: ${stepLabel(s)}`} className={`rounded border px-1.5 py-0.5 text-[10px] ${STEP_STYLE[s.status]}`}>{s.operationName}</span>)}
       </div>
 
+      {card.receipts?.map(lot => (
+        <div key={lot.code} className="space-y-1 rounded-md border bg-muted/40 p-2 text-xs">
+          <Link prefetch={false} href={'/estoque/lotes/detalhes?lote=' + encodeURIComponent(lot.code)}
+            className="font-medium text-primary hover:underline">Lote {lot.code}</Link>
+          <p>{fmt(lot.quantity)} un. · {lot.pending ? 'Aguardando conferência no Bling' :
+            lot.remaining ? fmt(lot.remaining) + ' em estoque' : 'Sem saldo'}</p>
+          {lot.remaining > 0 && <Button asChild size="sm" variant="outline" className="h-8 w-full">
+            <Link prefetch={false} href={'/etiquetas?' + new URLSearchParams({ lote: lot.code, sku: card.sku })}
+              aria-label={'Imprimir etiquetas do lote ' + lot.code}>
+              <Printer className="mr-1 h-4 w-4" />Imprimir etiquetas
+            </Link>
+          </Button>}
+        </div>
+      ))}
+      {card.receipts && card.currentQuantity > card.receipts.reduce((n, lot) => n + lot.quantity, 0) &&
+        <Link prefetch={false} href={'/estoque?area=Receber&sku=' + encodeURIComponent(card.sku)}
+          className="block text-xs font-medium text-primary hover:underline">Conferir entrada pendente no estoque</Link>}
+      {card.hasMaterials && <MaterialDialog title={'Insumos da OP ' + opLabel(card)} query={{ scope: 'order', id: card.id }} />}
       {start && (
         <div className="flex gap-1">
           <select className="h-8 min-w-0 flex-1 rounded border bg-transparent px-1 text-xs" aria-label={`Quem executa a OP ${card.number}`} value={worker} onChange={e => setWorker(e.target.value)}>
@@ -230,7 +252,20 @@ export default function BoardClient() {
 
   const act = (key: string, run: () => Promise<BoardSnapshot>, done: string | ((next: BoardSnapshot) => string)) => {
     setBusy(key);
-    run().then(next => { apply(next); toast({ title: typeof done === 'string' ? done : done(next) }); })
+    run().then(next => {
+      apply(next);
+      const previous = new Set(board?.cards.flatMap(c => c.receipts?.map(l => l.code) ?? []));
+      const entries = next.board.cards.flatMap(c => c.receipts?.filter(l => !previous.has(l.code)) ?? []);
+      if (entries.length && typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel('brsteel-pcp-acabados');
+        channel.postMessage('refresh');
+        channel.close();
+      }
+      const lot = entries[0];
+      toast({ title: typeof done === 'string' ? done : done(next),
+        description: entries.length > 1 ? entries.length + ' lotes criados no estoque.' :
+          lot ? 'Lote ' + lot.code + ' · ' + fmt(lot.quantity) + (lot.pending ? ' un. aguardando conferência.' : ' un. em estoque.') : undefined });
+    })
       .catch(e => toast({ variant: 'destructive', title: 'Não foi possível concluir', description: e instanceof Error ? e.message : undefined }))
       .finally(() => setBusy(null));
   };
@@ -261,7 +296,7 @@ export default function BoardClient() {
   const confirmClose = () => {
     if (!closing || closeReason.trim().length < 3) return;
     const card = closing, reason = closeReason.trim();
-    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id, reason); setClosing(null); return next; }, 'OP encerrada.');
+    act(`close-${card.id}`, async () => { const next = await svc.closeOrder(card.id, reason); notifySupplyChange(); setClosing(null); return next; }, 'OP encerrada.');
   };
   const confirmFinish = () => {
     if (!finishing?.allowed.finishStepId) return;

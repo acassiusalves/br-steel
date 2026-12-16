@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/components/ui-v2/button';
 import { outstanding, onHand, type Command } from '@/lib/finished/model';
 import { Destination, Field, ProductPicker, field, val, type Props } from './controls';
 
@@ -38,7 +38,7 @@ export function Register({ data, sku, select, save }: Props) {
         <input className={field} list="skus" value={code} onChange={(e) => setCode(e.target.value)} required />
       </label>
       <datalist id="skus">
-        {[...new Set([...data.products, ...data.catalog].map((p) => p.sku))].map((s) => (
+        {[...new Set([...data.products, ...data.catalog.filter((p) => p.classification !== 'supply')].map((p) => p.sku))].map((s) => (
           <option key={s} value={s} />
         ))}
       </datalist>
@@ -66,7 +66,8 @@ export function Register({ data, sku, select, save }: Props) {
         <input type="checkbox" required /> Confirmei o formato e a identificação. Insumos e cortes estão fora deste
         cadastro.
       </label>
-      <Button disabled={item?.conflict}>{old ? 'Atualizar cadastro' : 'Salvar produto'}</Button>
+      {item?.classification === 'supply' && <p role="alert">Este SKU é um insumo. Revise a classificação em Produtos.</p>}
+      <Button disabled={item?.conflict || item?.classification === 'supply'}>{old ? 'Atualizar cadastro' : 'Salvar produto'}</Button>
       {item?.conflict && <p>Há mais de um cadastro com este código no Bling.</p>}
     </form>
   );
@@ -193,7 +194,7 @@ export function Receiving(props: Props) {
                 step={0.01}
                 min={0.01}
                 required={false}
-                placeholder="Referência do Bling se disponível"
+                placeholder={origin === 'production' ? 'Automático quando a OP tem custo' : 'Referência do Bling se disponível'}
               />
             )}
             <Field name="serial" label="Serial • somente peça única" required={false} />

@@ -9,6 +9,7 @@ type Raw = {
   id: number;
   codigo: string;
   nome: string;
+  unidade?: string;
   tipo: string;
   formato: string;
   situacao: string;
@@ -24,6 +25,7 @@ function item(row: Raw, conflict = false): CatalogItem {
   return {
     sku: row.codigo,
     name: row.nome,
+    unit: row.unidade?.trim(),
     id: Number(row.id),
     gtin: row.gtin,
     active: row.tipo === 'P' && row.situacao === 'A',
@@ -39,7 +41,11 @@ function item(row: Raw, conflict = false): CatalogItem {
 }
 export function catalogFromRows(rows: Raw[]) {
   const unique = new Map<string, CatalogItem>();
+  // Uma exclusão histórica não substitui um cadastro vigente com outro ID.
+  // Dois cadastros não excluídos ainda tornam o SKU ambíguo.
+  const current = new Set(rows.filter(r => r?.situacao !== 'E').map(r => r?.codigo));
   for (const row of rows) {
+    if (row?.situacao === 'E' && current.has(row.codigo)) continue;
     if (row?.codigo && Number.isSafeInteger(Number(row.id)) && Number(row.id) > 0)
       unique.set(row.codigo, item(row, unique.has(row.codigo)));
   }
@@ -64,7 +70,31 @@ export async function verifiedProduct(sku: string, id: number) {
   const kind: Product['kind'] = row.formato === 'E' && row.estrutura?.tipoEstoque === 'V' ? 'virtual' : 'final';
   return { item: item(matches[0]), kind, components: row.estrutura?.componentes ?? [] };
 }
-type Reading = { produto: { id: number }; depositos?: { id: number; saldoFisico?: number; saldoVirtual?: number }[] };
+type Reading = { saldoFisicoTotal?: number; saldoVirtualTotal?: number; produto: { id: number }; depositos?: { id: number; saldoFisico?: number; saldoVirtual?: number }[] };
+// Só os IDs classificados como insumos. A prévia offline já traz saldos por depósito.
+export async function supplyBalances(ids: number[]) {
+  const balances = new Map<number, { physical: number | null; virtual: number | null; asOf: string;
+    locations: import('@/types/supply').SupplyLocation[] }>();
+  if (process.env.FIRESTORE_EMULATOR_HOST) return balances;
+  for (let start = 0; start < ids.length; start += 50) {
+    const batch = ids.slice(start, start + 50);
+    const query = new URLSearchParams();
+    for (const id of batch) query.append('idsProdutos[]', String(id));
+    const rows = (await get(BASE + '/estoques/saldos?' + query)).data as Reading[];
+    if (!Array.isArray(rows)) return fail();
+    for (const id of batch) {
+      const matches = rows.filter((r) => Number(r.produto?.id) === id);
+      if (matches.length !== 1) continue;
+      const row = matches[0];
+      const locations = (row.depositos ?? []).filter((d) => Number.isSafeInteger(d.id) && d.id > 0)
+        .map((d) => ({ id: d.id, name: 'Depósito ' + d.id, physical: valid(d.saldoFisico), virtual: valid(d.saldoVirtual) }));
+      balances.set(id, { physical: valid(row.saldoFisicoTotal), virtual: valid(row.saldoVirtualTotal),
+        asOf: new Date().toISOString(), locations });
+    }
+  }
+  return balances;
+}
+
 export async function deposits(products: Product[]) {
   const out = new Map<string, Balance>();
   const tracked = products.filter((p) => p.blingId && p.owner === 'bling' && p.account === account());

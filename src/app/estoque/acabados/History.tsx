@@ -1,4 +1,4 @@
-import { Button } from '@/components/ui/button';
+import { Button } from '@/components/ui-v2/button';
 import { actionNames, type Movement } from '@/lib/finished/model';
 import { date, money, Field, val, type Props } from './controls';
 export function History({ event: e, data, save }: Props & { event: Movement }) {
@@ -6,8 +6,8 @@ export function History({ event: e, data, save }: Props & { event: Movement }) {
   return (
     <details className="border-t py-3 text-sm">
       <summary className="cursor-pointer">
-        {date(e.at)} · <strong>{actionNames[e.action]}</strong> {e.order && ' · Pedido #' + e.order} · {e.note}{' '}
-        {refs.some((r) => r.action === 'undo') && ' · Estornado'}
+        {date(e.at)} · <strong>{actionNames[e.action]}</strong> {e.order && ' · Pedido #' + e.order} ·{' '}
+        {e.note} {refs.some((r) => r.action === 'undo') && ' · Estornado'}
       </summary>
       <p className="my-2 break-all text-muted-foreground">
         {e.actor} · {e.document} · {e.id}
@@ -15,12 +15,16 @@ export function History({ event: e, data, save }: Props & { event: Movement }) {
       {e.lines.map((l, i) => (
         <p key={i}>
           {l.volume && 'Vol. ' + l.volume + ' · '}
-          {l.orderSku && l.orderSku !== l.sku ? 'Kit ' + l.orderSku + ' → ' : ''}
+          {l.orderSku && l.orderSku !== l.sku
+            ? (l.kit === false ? 'Vendido ' : 'Kit ') + l.orderSku + ' → '
+            : ''}
           {l.sku} · {l.lot} · {l.quantity} un. · {l.owner} · Dep. {l.deposit}{' '}
-          {data.admin && l.unitCost && ' · ' + money(l.unitCost)}
+          {data.admin && l.unitCost != null && (l.lineCents != null
+            ? ' · Valor da linha ' + money(l.lineCents / 100)
+            : ' · Unitário ' + money(l.unitCost))}
         </p>
       ))}
-      {data.admin && e.action === 'pick' && <p>Custo efetivo {money(e.totalCost)}</p>}
+      {data.admin && (e.action === 'pick' || (e.action === 'receive' && e.totalCost != null)) && <p>Custo efetivo {money(e.totalCost)}</p>}
       {e.action === 'pick' && data.admin && !refs.some((r) => r.action === 'undo') && (
         <form
           className="mt-3 flex flex-wrap items-end gap-2"
@@ -40,7 +44,11 @@ export function History({ event: e, data, save }: Props & { event: Movement }) {
               });
           }}
         >
-          <select name="lot" className="h-10 rounded-md border bg-background" aria-label="Lote para devolução">
+          <select
+            name="lot"
+            className="h-10 rounded-md border bg-background"
+            aria-label="Lote para devolução"
+          >
             {Array.from(new Set(e.lines.map((l) => l.lot))).map((code) => (
               <option key={code}>{code}</option>
             ))}

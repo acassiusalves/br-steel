@@ -1,14 +1,18 @@
+import { Checkbox } from '@/components/ui-v2/checkbox';
+import { ProductThumbnail } from '@/components/products/product-thumbnail';
+import { Table, TableHeader, TableBody, TableHead, TableCell, TableRow } from '@/components/ui-v2/table';
 import { Fragment, useState } from 'react';
 import Link from 'next/link';
-import { ChevronRight, ChevronDown, Copy, Check, Package, Pencil, Ellipsis } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { ChevronRight, ChevronDown, Copy, Check, Pencil, Ellipsis } from 'lucide-react';
+import { Button } from '@/components/ui-v2/button';
 import {
   DropdownMenu as Menu,
   DropdownMenuContent as Content,
   DropdownMenuItem as Item,
   DropdownMenuTrigger as Trigger,
-} from '@/components/ui/dropdown-menu';
+} from '@/components/ui-v2/dropdown-menu';
 import { CatalogDetails, type createIndex } from './operational-catalog';
+import { classNames } from '@/lib/finished/classification';
 import { money } from '../estoque/acabados/controls';
 import type { Overview } from '@/lib/finished/model';
 import type { BrSteelProduct as Product } from '@/types/brsteel-product';
@@ -50,56 +54,54 @@ export function ProductGrid({
   const group = (p: Product) => index.get(p.sku)?.p?.group || p.productType || 'Sem grupo';
   return (
     <div className="overflow-auto">
-      <table className="ops-grid">
-        <thead>
-          <tr>
-            <th className="w-10">
-              <input
-                type="checkbox"
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead className="w-10">
+              <Checkbox
                 aria-label="Selecionar página"
                 checked={all}
-                onChange={(e) => toggle(rows, e.target.checked)}
+                onCheckedChange={(e) => toggle(rows, e === true)}
               />
-            </th>
-            <th aria-label="Expandir" />
-            <th>Produto</th>
-            <th>Vínculos</th>
-            <th>Indicadores</th>
-            <th className="text-right">Saldo</th>
-            {info?.admin && <th className="text-right">Custo médio</th>}
-            <th className="text-right">Ações</th>
-          </tr>
-        </thead>
-        <tbody>
+            </TableHead>
+            <TableHead aria-label="Expandir" />
+            <TableHead>Produto</TableHead>
+            <TableHead>Vínculos</TableHead>
+            <TableHead>Indicadores</TableHead>
+            <TableHead className="text-right">Saldo</TableHead>
+            {info?.admin && <TableHead className="text-right">Custo médio</TableHead>}
+            <TableHead className="text-right">Ações</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map((product, i) => {
             const { sku, id } = product;
             const r = index.get(sku),
               b = r?.b;
             const stat = stats.get(sku);
             const opened = expanded === id;
-            const canEdit = info?.admin && !r?.conflict && !b?.ambiguous && !b?.unkeyed;
+            const canEdit = info?.admin && r?.classification !== 'supply' && !r?.conflict && !b?.ambiguous && !b?.unkeyed;
             const show = () => expand(opened ? '' : id);
             const name = b?.name || r?.p?.name || product.productType || sku;
             const Chevron = opened ? ChevronDown : ChevronRight;
             return (
               <Fragment key={id}>
                 {grouped && (!i || group(rows[i - 1]) !== group(product)) && (
-                  <tr className="bg-muted">
-                    <td className="font-semibold" colSpan={8}>
+                  <TableRow className="bg-muted">
+                    <TableCell className="font-semibold" colSpan={8}>
                       {group(product)}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 )}
-                <tr className={selected.has(id) ? 'bg-blue-50' : ''}>
-                  <td>
-                    <input
-                      type="checkbox"
+                <TableRow data-state={selected.has(id) ? 'selected' : undefined} className="[&>td]:py-2">
+                  <TableCell>
+                    <Checkbox
                       aria-label={'Selecionar ' + sku}
                       checked={selected.has(id)}
-                      onChange={(e) => toggle([product], e.target.checked)}
+                      onCheckedChange={(e) => toggle([product], e === true)}
                     />
-                  </td>
-                  <td className="!px-0">
+                  </TableCell>
+                  <TableCell className="!px-0">
                     <Button
                       variant="ghost"
                       size="icon"
@@ -110,22 +112,20 @@ export function ProductGrid({
                     >
                       <Chevron />
                     </Button>
-                  </td>
-                  <td>
-                    <div className="flex items-center gap-3 min-w-64 max-w-md">
-                      <div className="grid size-11 shrink-0 place-items-center rounded-md border bg-muted text-muted-foreground">
-                        <Package size={21} strokeWidth={1.5} />
-                      </div>
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-start gap-3 min-w-64 max-w-md">
+                      <ProductThumbnail size={48} />
                       <div className="min-w-0">
                         <button
-                          className="text-left font-medium line-clamp-2 hover:text-primary hover:underline"
+                          className="text-left font-semibold line-clamp-2 break-words leading-snug hover:underline"
                           title={name}
                           onClick={() => (canEdit ? edit(sku) : show())}
                         >
                           {name}
                         </button>
                         <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                          {sku}
+                          <span className="font-mono">{sku}</span>
                           {!b?.unkeyed && !b?.ambiguous && (
                             <button
                               aria-label={'Copiar SKU ' + sku}
@@ -144,11 +144,25 @@ export function ProductGrid({
                             </button>
                           )}
                         </div>
+                        <div className="text-xs text-muted-foreground">
+                          {group(product) === name
+                            ? r?.p?.kind === 'virtual'
+                              ? 'Kit'
+                              : b?.factory
+                                ? 'Linha oficial'
+                                : b?.format === 'E'
+                                  ? 'Kit'
+                                  : ''
+                            : group(product)}
+                        </div>
                       </div>
                     </div>
-                  </td>
-                  <td>
-                    <div className="flex gap-1">
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className={r?.classification === 'supply' ? 'rounded bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900' : 'text-xs text-muted-foreground'}>
+                        {classNames[r?.classification ?? 'unknown']}
+                      </span>
                       <button
                         className={
                           'rounded-md px-2 py-1 text-xs font-medium ' +
@@ -169,28 +183,37 @@ export function ProductGrid({
                         </button>
                       )}
                     </div>
-                  </td>
-                  <td>
+                  </TableCell>
+                  <TableCell>
                     <span className="text-xs whitespace-nowrap">
                       {b?.status ? r?.label : b?.active ? 'Ativo' : r?.label || 'Sem vínculo'}
                     </span>
-                    {r?.low && <small>Estoque baixo</small>}
-                    {!!r?.production && <small>{r.production} em produção</small>}
-                    {!!stat?.kitListings && <small>{stat.kitListings} kits</small>}
-                    {r?.p && <small>{r.total} em lotes</small>}
-                  </td>
-                  <td className="text-right font-medium">
+                    {r?.low && <small className="block text-xs text-muted-foreground">Estoque baixo</small>}
+                    {!!r?.production && (
+                      <small className="block text-xs text-muted-foreground">{r.production} em produção</small>
+                    )}
+                    {!!stat?.kitListings && (
+                      <small className="block text-xs text-muted-foreground">{stat.kitListings} kits</small>
+                    )}
+                    {r?.p && <small className="block text-xs text-muted-foreground">{r.total} em lotes</small>}
+                  </TableCell>
+                  <TableCell className="text-right font-medium">
                     <button onClick={show} title="Ver composição do saldo">
                       {r?.stock ?? '—'}
                     </button>
-                    <small>{b?.locations ? 'Virtual' : r?.p?.owner === 'local' ? 'Local' : 'Virtual'}</small>
-                  </td>
+                    <small className="block text-xs text-muted-foreground">
+                      {b?.locations ? 'Virtual' : r?.p?.owner === 'local' ? 'Local' : 'Virtual'}
+                    </small>
+                  </TableCell>
                   {info?.admin && (
-                    <td className="text-right whitespace-nowrap" title="Média ponderada das entradas com custo">
+                    <TableCell
+                      className="text-right whitespace-nowrap"
+                      title="Média ponderada das entradas com custo"
+                    >
                       {money(r?.avg)}
-                    </td>
+                    </TableCell>
                   )}
-                  <td>
+                  <TableCell>
                     <div className="flex justify-end">
                       {canEdit && (
                         <Button aria-label={'Editar ' + sku} variant="ghost" size="icon" onClick={() => edit(sku)}>
@@ -228,11 +251,11 @@ export function ProductGrid({
                         </Content>
                       </Menu>
                     </div>
-                  </td>
-                </tr>
+                  </TableCell>
+                </TableRow>
                 {opened && (
-                  <tr>
-                    <td colSpan={8} className="!p-0">
+                  <TableRow>
+                    <TableCell colSpan={8} className="!p-0">
                       {info ? (
                         <CatalogDetails info={info} index={index} sku={sku} />
                       ) : (
@@ -240,14 +263,14 @@ export function ProductGrid({
                           Ver ficha técnica
                         </Button>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 )}
               </Fragment>
             );
           })}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   );
 }

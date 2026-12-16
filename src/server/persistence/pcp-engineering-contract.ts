@@ -4,11 +4,12 @@ import type { WriteActor } from './write-audit';
 export type Extras = Record<string, unknown>;
 
 /** `asksBadge`: ao receber o card no Kanban, pede o crachá de quem executa (as fases de Check Q/Q não pedem). */
-export type ProductionPhase = { id: string; name: string; position: number; asksBadge: boolean };
+export type ProductionPhase = { waits?: boolean; id: string; name: string; position: number; asksBadge: boolean };
 export type ProductionLine = {
   id: string; name: string; monthlyCapacity: number; active: boolean; phases: ProductionPhase[];
 };
 export type ProductionOperation = {
+  hourlyRates?: import('@/lib/pcp/time-cost').HourlyRates | null;
   id: string; code: string; name: string; lineId: string; phaseId: string; position: number;
   predecessorId: string | null; location: 'interno' | 'externo'; classification: string | null;
   defaultWorkerId: string | null; active: boolean; extras: Extras;
@@ -34,6 +35,7 @@ export type EngineeringSnapshot = {
 
 export type LineInput = { name: string; monthlyCapacity: number; active: boolean; phases: { id?: string; name: string; asksBadge?: boolean }[] };
 export type OperationInput = {
+  hourlyRates?: import('@/lib/pcp/time-cost').HourlyRates | null;
   code: string; name: string; phaseId: string; position: number; predecessorId: string | null;
   location: 'interno' | 'externo'; classification: string | null; defaultWorkerId: string | null; active: boolean;
 };
@@ -53,11 +55,28 @@ export type WorkerInput = {
 
 export type SheetStatus = 'aberto' | 'aberto_avulso' | 'bloqueado' | 'suspenso' | 'versao_revisada' | 'fechado' | 'amostra';
 export type ProductSheetSummary = {
-  id: string; code: string; sku: string; name: string; status: SheetStatus; stepCount: number; componentCount: number;
+  id: string; code: string; sku: string; name: string; status: SheetStatus; stepCount: number; componentCount: number; materialCount?: number;
 };
 export type ProductSheetStep = { operationId: string; predecessorOperationId: string | null; plannedMinutes: number | null; notes: string | null };
 export type ProductSheetComponent = { componentSku: string; componentName: string | null; quantity: number; operationId: string | null };
+export type MaterialOption = {
+  referenceCost?: number;
+  ref: string; sku: string; name: string; unit: string;
+  tags: import('@/lib/finished/classification').SupplyTag[];
+};
+export type SheetCatalog = {
+  products: { sku: string; name: string }[];
+  materials: MaterialOption[];
+  excluded: number;
+};
+export type SheetMaterial = Pick<MaterialOption, 'ref' | 'sku' | 'name' | 'unit'> & {
+  quantity: number; operationId: string | null; plannedCost?: number;
+};
+
 export type ProductSheet = {
+  lossPercent?: number;
+  materials?: SheetMaterial[];
+  revision?: string;
   id: string; code: string; sku: string; name: string; status: SheetStatus; baseQuantity: number; lineId: string | null;
   steps: ProductSheetStep[]; components: ProductSheetComponent[];
 };

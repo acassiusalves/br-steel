@@ -1,3 +1,4 @@
+import { classNames } from '@/lib/finished/classification';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { fetchOperation } from '@/lib/operation-client';
@@ -23,10 +24,13 @@ export function useOperations(from: string, to: string, refresh: number) {
           if (!ctl.signal.aborted) set({ error: String(e) });
         });
     void update();
+    const changes = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('brsteel-catalog-classification');
+    if (changes) changes.onmessage = update;
     const timer = window.setInterval(() => {
       if (!document.hidden) void update();
     }, 300000);
     return () => {
+      changes?.close();
       ctl.abort();
       window.clearInterval(timer);
     };
@@ -73,6 +77,7 @@ export function createIndex(d?: Overview) {
           p,
           b,
           conflict,
+          classification: conflict ? 'unknown' as const : p ? 'product' as const : b?.classification ?? 'unknown' as const,
           balance,
           total,
           stock,
@@ -179,6 +184,7 @@ export function exportRows(products: BrSteelProduct[], index: Index, admin: bool
   const csv = [
     [
       'ID Bling',
+      'Classificação',
       'Nome',
       'Físico',
       'Situação',
@@ -198,6 +204,7 @@ export function exportRows(products: BrSteelProduct[], index: Index, admin: bool
       const r = index.get(p.sku);
       return [
         r?.b?.id,
+        classNames[r?.classification ?? "unknown"],
         r?.b?.name ?? r?.p?.name,
         r?.b?.physical,
         r?.b?.status,

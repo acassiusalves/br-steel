@@ -1,5 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { classNames, type ItemClass } from '@/lib/finished/classification';
+import type { Overview } from '@/lib/finished/model';
 import { Input } from '@/components/ui/input';
 import { fetchAllOperationPages, subscribeOperation } from '@/lib/operation-client';
 import type { ProductStock } from '@/types/product-stock';
@@ -11,7 +14,15 @@ type Row = ProductStock & {
   status?: string;
   locations?: { id: number; name: string; physical: number | null; virtual: number | null }[];
 };
-export default function EstoqueClient() {
+export default function EstoqueClient({ overview }: { overview: Overview }) {
+  const params = useSearchParams();
+  const category = params.get('classe') ?? '';
+  const changeCategory = (value: string) => {
+    const q = new URLSearchParams(params);
+    if (value) q.set('classe', value);
+    else q.delete('classe');
+    window.history.replaceState(null, '', '?' + q);
+  };
   const [data, setData] = useState<{ rows: Row[]; warnings: string[] }>();
   const [error, setError] = useState('');
   const [status, setStatus] = useState('Ativo'),
@@ -41,12 +52,16 @@ export default function EstoqueClient() {
       ),
     [],
   );
-  useEffect(() => setPage(1), [status, level, term, deposit, size]);
+  useEffect(() => setPage(1), [status, level, term, deposit, size, category]);
   if (error) return <p role="alert">{error}</p>;
   if (!data) return <p role="status">Consultando saldos…</p>;
   const locations = new Map<number, string>();
   for (const row of data.rows) for (const d of row.locations ?? []) locations.set(d.id, d.name);
+  const catalog = new Map(overview.catalog.map((item) => [item.id, item]));
   const rows = data.rows.flatMap((r) => {
+    const item = catalog.get(r.produto.id);
+    const classification: ItemClass = item?.sku === r.produto.codigo ? item.classification ?? 'unknown' : 'unknown';
+    if (category && classification !== category) return [];
     if (status && r.status && r.status !== status) return [];
     if (
       ![r.produto.codigo, r.produto.id, r.produto.nome].join(' ').toLowerCase().includes(term.toLowerCase().trim())
@@ -63,7 +78,7 @@ export default function EstoqueClient() {
           : virtual < 10
             ? 'Estoque baixo'
             : 'Em estoque';
-    return level && label !== level ? [] : [{ r, physical, virtual, label }];
+    return level && label !== level ? [] : [{ r, physical, virtual, label, classification }];
   });
   const count = (s: string) => rows.filter((r) => r.label === s).length;
   const current = Math.max(1, Math.min(page, Math.ceil(rows.length / size)));
@@ -71,7 +86,7 @@ export default function EstoqueClient() {
     <div className="space-y-6">
       <Metrics
         values={[
-          ['Produtos', rows.length, 'Registros filtrados'],
+          ['Itens', rows.length, 'Registros filtrados'],
           ['Em estoque', count('Em estoque'), '10 ou mais unidades virtuais'],
           ['Estoque baixo', count('Estoque baixo'), 'Menos de 10 unidades disponíveis'],
           ['Esgotado', count('Esgotado'), 'Saldo virtual zero ou negativo'],
@@ -79,7 +94,18 @@ export default function EstoqueClient() {
       />
       <section className="ops-panel overflow-hidden">
         <div className="space-y-3 p-5">
-          <h2 className="text-xl font-semibold">Saldos do Bling</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">Saldos do Bling</h2>
+          {!overview.ledger && <p role="alert">Classificações locais indisponíveis. Atualize o estoque antes de usar o filtro.</p>}
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Classificação">
+            {[['', 'Todos os itens'], ['product', 'Produtos'], ['supply', 'Insumos'], ['unknown', 'Sem classificação']].map(([value, title]) => (
+              <button type="button" key={value} aria-pressed={value === category}
+                onClick={() => changeCategory(value)}
+                className="rounded-md border px-3 py-2 text-sm font-medium aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+                {title}
+              </button>
+            ))}
+          </div>
+          {category === 'supply' && <p className="text-sm">Somente insumos classificados no BR Steel. O saldo local de Insumos é independente.</p>}
           <p className="text-sm text-muted-foreground">
             {data.warnings.join(' ') || 'Saldo físico e virtual por produto, separado das entradas locais.'}
           </p>
@@ -147,13 +173,14 @@ export default function EstoqueClient() {
           <table className="ops-grid">
             <thead>
               <tr>
-                {['Produto', 'SKU', 'Físico', 'Virtual', 'Situação', 'Última leitura'].map((c) => (
+                {['Item', 'Classificação', 'SKU', 'Físico', 'Virtual', 'Situação', 'Última leitura'].map((c) => (
                   <th key={c}>{c}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.slice((current - 1) * size, current * size).map(({ r, physical, virtual, label }) => (
+              {!rows.length && <tr><td colSpan={7} className="py-8 text-center text-muted-foreground">Nenhum item com esses filtros.</td></tr>}
+              {rows.slice((current - 1) * size, current * size).map(({ r, physical, virtual, label, classification }) => (
                 <tr key={r.produto.id + '-' + r.produto.codigo}>
                   <td className="min-w-56 max-w-sm">
                     {r.produto.nome}
@@ -161,6 +188,7 @@ export default function EstoqueClient() {
                       ID {r.produto.id} · {r.status ?? r.source}
                     </small>
                   </td>
+                  <td>{classNames[classification]}</td>
                   <td>{r.produto.codigo}</td>
                   <td>{physical ?? '—'}</td>
                   <td className="font-semibold">{virtual ?? '—'}</td>

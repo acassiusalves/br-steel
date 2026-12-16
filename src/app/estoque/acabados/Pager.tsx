@@ -1,14 +1,16 @@
-import { Button } from '@/components/ui/button';
+import { Button } from '@/components/ui-v2/button';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 export function Pager({
   page,
   total,
   size,
   set,
+  resize,
 }: {
   page: number;
   total: number;
   size: number;
+  resize?: (size: number) => void;
   set: (page: number) => void;
 }) {
   const pages = Math.max(1, Math.ceil(total / size));
@@ -19,7 +21,17 @@ export function Pager({
           ? (page - 1) * size + 1 + ' – ' + Math.min(page * size, total) + ' de ' + total.toLocaleString('pt-BR')
           : 'Nenhum registro encontrado.'}
       </span>
-      {pages > 1 && (
+      {resize && (
+        <label>
+          Linhas por página{' '}
+          <select className="p-1 border rounded" value={size} onChange={(e) => resize(Number(e.target.value))}>
+            {[10, 25, 50, 100].map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {(resize || pages > 1) && (
         <div className="flex items-center gap-3">
           <Button
             variant="outline"

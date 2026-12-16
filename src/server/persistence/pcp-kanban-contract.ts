@@ -23,6 +23,8 @@ export type BoardStep = {
 };
 export type BoardLoss = { quantity: number; reason: string; notes: string | null; createdAt: string };
 export type BoardCard = {
+  hasMaterials?: boolean;
+  receipts?: { code: string; quantity: number; remaining: number; pending: boolean }[];
   id: string; number: number; /** Número da OP no iApp, quando ela veio de lá. */ iappNumber: string | null; kind: OrderKind; sku: string; description: string | null; quantity: number; currentQuantity: number;
   column: string; createdAt: string; steps: BoardStep[]; losses: BoardLoss[];
   /** Urgente vem primeiro na coluna. */
@@ -58,7 +60,7 @@ export type Board = {
 export type BoardSnapshot = { board: Board; asOf: string };
 
 /** Quem está agindo: o usuário da sessão; o funcionário é encontrado pelo vínculo `workers.user_id`. */
-export type BoardActor = WriteActor & { isAdmin: boolean };
+export type BoardActor = WriteActor & { isAdmin: boolean; showReceipts?: boolean };
 export type FinishInput = { lossQuantity: number; lossReasonId: string | null; notes: string | null };
 
 export interface KanbanRepository {

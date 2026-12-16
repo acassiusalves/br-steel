@@ -8,13 +8,16 @@ import { validateLimits } from '@/server/persistence/supplies-write-contract';
 import { suppliesWriteRepository } from '@/server/persistence/supplies-write';
 import type { WriteActor } from '@/server/persistence/write-audit';
 import { dateSchema, documentIdSchema, pageInputSchema, requireOperation, OperationError } from './common';
+import { withSupplyGuard } from '@/server/persistence/material-release';
 import { requireCoreWritesEnabled } from './maintenance';
 
 const finite = z.number().finite().min(0).max(1e12);
-const fields = z.object({ nome: z.string().trim().min(1).max(200), codigo: documentIdSchema.transform(v => v.trim()).refine(Boolean), gtin: z.string().max(50).default(''), unidade: z.string().trim().min(1).max(20),
+// No catálogo, medidas como 1/2 fazem parte do SKU. Os documentos usam ID próprio ou hash do código.
+export const supplySkuSchema = z.string().trim().min(1).max(200).refine(v => v !== '.' && v !== '..' && !v.includes('\0'));
+const fields = z.object({ nome: z.string().trim().min(1).max(200), codigo: supplySkuSchema, gtin: z.string().max(50).default(''), unidade: z.string().trim().min(1).max(20),
   precoCusto: finite, estoqueMinimo: finite, estoqueMaximo: finite, tempoEntrega: finite });
 const movementSchema = z.object({ supplyId: documentIdSchema, type: z.enum(['entrada', 'saida']), quantity: z.number().finite().positive().max(1e12), unitCost: finite.optional(), notes: z.string().trim().max(2000).optional() });
-const limitsSchema = z.object({ sku: documentIdSchema, estoqueMinimo: finite.optional(), estoqueMaximo: finite.optional() }).strict().refine(v => v.estoqueMinimo !== undefined || v.estoqueMaximo !== undefined);
+const limitsSchema = z.object({ sku: supplySkuSchema, estoqueMinimo: finite.optional(), estoqueMaximo: finite.optional() }).strict().refine(v => v.estoqueMinimo !== undefined || v.estoqueMaximo !== undefined);
 const notFound = () => new OperationError('NOT_FOUND', 'Insumo não encontrado.', 404);
 
 const writeActor = (context: AccessContext): WriteActor => ({
@@ -49,7 +52,9 @@ export function createSuppliesWriteOperations(repository: SuppliesWriteRepositor
     await guard(context);
     documentIdSchema.parse(id);
     const input = fields.partial().strict().parse(raw);
-    return repository.update(id, input, writeActor(context));
+    const save = () => repository.update(id, input, writeActor(context));
+    return repository === suppliesWriteRepository && (input.codigo || input.unidade)
+      ? withSupplyGuard({ id, sku: input.codigo }, save) : save();
   }
   return {
     updateSupplyRecord,
@@ -57,7 +62,8 @@ export function createSuppliesWriteOperations(repository: SuppliesWriteRepositor
       await guard(context);
       const input = fields.parse(raw);
       validateLimits(input);
-      return repository.create(input, writeActor(context));
+      const save = () => repository.create(input, writeActor(context));
+      return repository === suppliesWriteRepository ? withSupplyGuard({ sku: input.codigo }, save) : save();
     },
     /** Duplicate SKUs are an operation-level rule: persistence only resolves the identifier. */
     async updateSupplyLimits(context: AccessContext, raw: unknown) {
@@ -72,11 +78,15 @@ export function createSuppliesWriteOperations(repository: SuppliesWriteRepositor
     async deleteSupplyRecord(context: AccessContext, id: string) {
       await guard(context);
       documentIdSchema.parse(id);
-      return repository.remove(id, writeActor(context));
+      const remove = () => repository.remove(id, writeActor(context));
+      return repository === suppliesWriteRepository ? withSupplyGuard({ id }, remove) : remove();
     },
     async recordMovement(context: AccessContext, raw: unknown) {
       await guard(context);
-      return repository.recordMovement(movementSchema.parse(raw), writeActor(context));
+      const input = movementSchema.parse(raw);
+      const save = () => repository.recordMovement(input, writeActor(context));
+      return repository === suppliesWriteRepository && input.type === 'saida'
+        ? withSupplyGuard({ id: input.supplyId, withdrawal: input.quantity }, save) : save();
     },
   };
 }

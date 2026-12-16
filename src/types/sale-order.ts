@@ -5,6 +5,11 @@ export interface SaleOrder {
   id: number;
   numero: number;
   numeroLoja: string;
+  packId?:string;
+  shipmentId?:string;
+  melhorEnvioId?:string;
+  brsteelDemo?:boolean;
+  brsteelFixture?:boolean;
   data: string;
   dataSaida: string;
   dataPrevista?: string;
@@ -66,6 +71,7 @@ export interface SaleOrder {
   itens: {
     id: number;
     codigo: string;
+    imagemUrl?: string;
     unidade: string;
     quantidade: number;
     desconto: number;

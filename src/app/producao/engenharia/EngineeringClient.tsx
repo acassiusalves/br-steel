@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useSearchParams } from 'next/navigation';
 import { Loader2, Pencil, Plus, Trash2, ArrowUp, ArrowDown } from 'lucide-react';
 import DashboardLayout from '@/components/dashboard-layout';
 import { useAuth } from '@/contexts/AuthContext';
@@ -31,6 +32,8 @@ type Editing =
   | { kind: 'team'; value: WorkTeam | null }
   | { kind: 'worker'; value: Worker | null }
   | null;
+
+const rateFields = [['labor', 'Mão de obra'], ['energy', 'Energia'], ['overhead', 'Despesas indiretas']] as const;
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return <div className="space-y-1"><Label>{label}</Label>{children}</div>;
@@ -79,6 +82,7 @@ function MembersEditor({ workers, value, onChange }: { workers: Worker[]; value:
 }
 
 export default function EngineeringClient() {
+  const initialTab = useSearchParams()?.get('tab') === 'fichas' ? 'fichas' : 'linha';
   const { user } = useAuth();
   const { toast } = useToast();
   const [data, setData] = React.useState<EngineeringSnapshot | null>(null);
@@ -125,7 +129,7 @@ export default function EngineeringClient() {
       team: { name: '', status: 'aberto', shift: 'integral', leaderId: null, operationIds: [], members: [] },
       worker: { name: '', badge: '', kind: '', active: true, userId: null, operationIds: [] },
     };
-    setForm(v ? { ...v, phases: next.kind === 'line' ? (next.value as ProductionLine).phases.map(p => ({ id: p.id, name: p.name, asksBadge: p.asksBadge })) : undefined } : defaults[next.kind]);
+    setForm(v ? { ...v, ...(next.kind === 'operation' && next.value?.hourlyRates), phases: next.kind === 'line' ? (next.value as ProductionLine).phases.map(p => ({ id: p.id, name: p.name, asksBadge: p.asksBadge })) : undefined } : defaults[next.kind]);
   };
   const set = (key: string, value: unknown) => setForm(f => ({ ...f, [key]: value }));
   /** PIN de primeiro acesso recém-gerado: aparece uma vez só, para o administrador entregar em mãos. */
@@ -146,10 +150,19 @@ export default function EngineeringClient() {
       case 'line':
         return run(() => svc.saveLine(id, { name: String(f.name), monthlyCapacity: Number(f.monthlyCapacity) || 0, active: Boolean(f.active),
           phases: (f.phases as { id?: string; name: string; asksBadge?: boolean }[]).filter(p => p.name.trim()) }));
-      case 'operation':
-        return run(() => svc.saveOperation(id, { code: String(f.code), name: String(f.name), phaseId: String(f.phaseId), position: Number(f.position) || 0,
+      case 'operation': {
+        const inputs = rateFields.map(([key]) => String(f[key] ?? '').trim().replace(',', '.'));
+        const configured = inputs.some(Boolean);
+        if (configured && inputs.some(value => !/^\d{1,6}(?:\.\d{1,4})?$/.test(value))) {
+          toast({ variant: 'destructive', title: 'Confira os três custos por hora',
+            description: 'Informe de 0 a 999.999,9999 em cada campo. Use zero quando não houver custo.' });
+          return;
+        }
+        const [labor, energy, overhead] = inputs.map(Number);
+        return run(() => svc.saveOperation(id, { hourlyRates: configured ? { labor, energy, overhead } : null, code: String(f.code), name: String(f.name), phaseId: String(f.phaseId), position: Number(f.position) || 0,
           predecessorId: orNull(f.predecessorId) as string | null, location: f.location as 'interno', classification: orNull(f.classification) as string | null,
           defaultWorkerId: orNull(f.defaultWorkerId) as string | null, active: Boolean(f.active) }));
+      }
       case 'team':
         return run(() => svc.saveTeam(id, { name: String(f.name), status: f.status as 'aberto', shift: f.shift as 'integral',
           leaderId: orNull(f.leaderId) as string | null, operationIds: f.operationIds as string[], members: f.members as TeamMemberRow[] }));
@@ -183,7 +196,7 @@ export default function EngineeringClient() {
           <h1 className="text-2xl font-semibold">Engenharia da produção</h1>
           <p className="text-sm text-muted-foreground">Linha, fases, operações, equipes, funcionários, fichas técnicas e expediente usados no Kanban de produção.</p>
         </div>
-        <Tabs defaultValue="linha">
+        <Tabs defaultValue={initialTab}>
           <TabsList className="flex-wrap">
             <TabsTrigger value="linha">Linha e fases</TabsTrigger>
             <TabsTrigger value="operacoes">Operações</TabsTrigger>
@@ -217,7 +230,12 @@ export default function EngineeringClient() {
               <TableBody>
                 {data.operations.map(op => (
                   <TableRow key={op.id}>
-                    <TableCell className="font-mono text-xs">{op.code}</TableCell><TableCell>{op.name}</TableCell><TableCell>{name(op.phaseId)}</TableCell>
+                    <TableCell className="font-mono text-xs">{op.code}</TableCell><TableCell>{op.name}
+                      {isAdmin && <p className="text-xs text-muted-foreground">{op.hourlyRates
+                        ? (op.hourlyRates.labor + op.hourlyRates.energy + op.hourlyRates.overhead).toLocaleString('pt-BR',
+                          { style: 'currency', currency: 'BRL', maximumFractionDigits: 4 }) + '/h'
+                        : 'Custos por hora pendentes'}</p>}
+                    </TableCell><TableCell>{name(op.phaseId)}</TableCell>
                     <TableCell>{name(op.predecessorId)}</TableCell><TableCell>{name(op.defaultWorkerId)}</TableCell><TableCell>{status(op.active)}</TableCell>
                     <TableCell>{editButton({ kind: 'operation', value: op })}</TableCell>
                   </TableRow>
@@ -307,7 +325,7 @@ export default function EngineeringClient() {
         </DialogContent>
       </Dialog>
       <Dialog open={editing !== null} onOpenChange={o => !o && setEditing(null)}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
           <DialogHeader><DialogTitle>{editing?.value ? 'Editar' : 'Novo cadastro'}</DialogTitle></DialogHeader>
           <div className="space-y-3">
             {editing && <Field label="Nome"><Input value={String(form.name ?? '')} onChange={e => set('name', e.target.value)} /></Field>}
@@ -347,6 +365,16 @@ export default function EngineeringClient() {
                 <Field label="Local"><select className={selectClass} value={String(form.location)} onChange={e => set('location', e.target.value)}><option value="interno">Interno</option><option value="externo">Externo</option></select></Field>
                 <Field label="Classificação"><Input value={String(form.classification ?? '')} onChange={e => set('classification', e.target.value)} /></Field>
               </div>
+              {isAdmin && <fieldset className="space-y-2 rounded-md border p-3">
+                <legend className="px-1 text-sm font-medium">Custos por hora (R$)</legend>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {rateFields.map(([key, label]) => <Field key={key} label={label}>
+                    <Input aria-label={label} inputMode="decimal" placeholder="0,00"
+                      value={String(form[key] ?? '')} onChange={e => set(key, e.target.value)} />
+                  </Field>)}
+                </div>
+                <p className="text-xs text-muted-foreground">As tarifas ficam fixas ao iniciar cada OS. Use zero quando não houver custo. Sem tarifas, o custo do lote fica pendente.</p>
+              </fieldset>}
             </>}
             {editing?.kind === 'team' && <>
               <div className="grid grid-cols-2 gap-3">

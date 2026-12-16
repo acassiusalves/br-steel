@@ -26,7 +26,7 @@ const badgeVariants = cva(
         warning:
           "border-transparent bg-yellow-500 text-white shadow-sm hover:bg-yellow-600",
         info:
-          "border-transparent bg-blue-500 text-white shadow-sm hover:bg-blue-600",
+          "border-transparent bg-primary text-primary-foreground shadow-sm hover:bg-primary/90",
         outline: "text-foreground border-border",
       },
     },

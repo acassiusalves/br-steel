@@ -3,8 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result, serialize } from '@/server/operations/common';
 import { NATIVE_RUN_ID, contentHash } from '@/server/migration/operational-snapshot';
-import type { MovementInput, SuppliesWriteRepository, SupplyFields } from './supplies-write-contract';
-import { validateLimits } from './supplies-write-contract';
+import type { LinkedSupply, MovementInput, SourceChange, SuppliesWriteRepository, SupplyFields } from './supplies-write-contract';
+import { validateDebit, validateLimits, requireLocalBalance, sourcePatch } from './supplies-write-contract';
 import { recordWriteAudit, type WriteActor } from './write-audit';
 import { withOperationalWrite } from './postgres-write';
 
@@ -45,7 +45,7 @@ export function createPostgresSuppliesWriteRepository(pool: Pool): SuppliesWrite
         where lookup_sku = $1 and not source_deleted order by source_id limit 2`, [sku])).rows.map(row => row.source_id);
     },
 
-    async create(input: SupplyFields, actor: WriteActor) {
+    async create(input: SupplyFields | LinkedSupply, actor: WriteActor) {
       const id = randomUUID();
       return withOperationalWrite(pool, async client => {
         // supply_codes.supply_id is a generated column with a foreign key, so the supply must exist first.
@@ -67,7 +67,7 @@ export function createPostgresSuppliesWriteRepository(pool: Pool): SuppliesWrite
       });
     },
 
-    async update(id: string, input: Partial<SupplyFields>, actor: WriteActor) {
+    async update(id: string, input: Partial<SupplyFields>, actor: WriteActor, change?: SourceChange) {
       return withOperationalWrite(pool, async client => {
         const existing = await lockSupply(client, id);
         validateLimits({ ...existing, ...input });
@@ -85,7 +85,7 @@ export function createPostgresSuppliesWriteRepository(pool: Pool): SuppliesWrite
           }
           await writeRow(client, 'supply_codes', skuKey(input.codigo), { supplyId: id });
         }
-        await writeSupply(client, id, { ...existing, ...input, updatedAt: new Date().toISOString(), updatedBy: actor.userId });
+        await writeSupply(client, id, { ...existing, ...input, ...sourcePatch(existing, input, change), updatedAt: new Date().toISOString(), updatedBy: actor.userId });
         await recordWriteAudit(client, { operation: 'supplies.update', actor, target: { collection: 'supplies', id } });
         return result({ id }, 'postgres');
       });
@@ -94,6 +94,7 @@ export function createPostgresSuppliesWriteRepository(pool: Pool): SuppliesWrite
     async remove(id: string, actor: WriteActor) {
       return withOperationalWrite(pool, async client => {
         const existing = await lockSupply(client, id);
+        requireLocalBalance(existing);
         const history = await client.query(
           `select 1 from brsteel_ops.inventory_movements where payload->>'supplyId' = $1 and not source_deleted limit 1`, [id]);
         if (history.rowCount || (existing.estoqueAtual ?? 0) !== 0) {
@@ -110,14 +111,24 @@ export function createPostgresSuppliesWriteRepository(pool: Pool): SuppliesWrite
     },
 
     async recordMovement(input: MovementInput, actor: WriteActor) {
-      const id = randomUUID();
+      const id = input.production?.id ?? randomUUID();
       return withOperationalWrite(pool, async client => {
         const supply = await lockSupply(client, input.supplyId);
+        if (input.production) {
+          const data = (await client.query('select payload from brsteel_ops.inventory_movements where source_id=$1', [id])).rows[0]?.payload;
+          if (data) {
+            if (data.production?.orderId !== input.production.orderId || data.supplyId !== input.supplyId || data.quantity !== input.quantity)
+              throw new OperationError('STALE', 'Movimentação de produção divergente.', 409);
+            return result({ id, newStock: Number(data.balanceAfter) }, 'postgres');
+          }
+          validateDebit(supply, input);
+        }
+        requireLocalBalance(supply);
         const current = supply.estoqueAtual ?? 0;
         if (typeof current !== 'number' || !Number.isFinite(current)) {
           throw new OperationError('INVALID_BALANCE', 'Saldo cadastrado inválido.');
         }
-        const balance = current + (input.type === 'entrada' ? input.quantity : -input.quantity);
+        const balance = input.production ? Number((current - input.quantity).toFixed(8)) : current + (input.type === 'entrada' ? input.quantity : -input.quantity);
         if (!Number.isFinite(balance) || Math.abs(balance) > 1e12) {
           throw new OperationError('INVALID_BALANCE', 'Saldo fora do limite permitido.');
         }
