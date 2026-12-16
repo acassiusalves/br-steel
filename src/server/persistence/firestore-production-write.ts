@@ -160,7 +160,21 @@ async function changeComment(id: string, content: string | undefined, options: {
   return result(null);
 }
 
+// Chamadas simultâneas nesta instância disputariam o mesmo documento de inicialização
+// ou o mesmo contador anual. Cada fila é independente e a transação do Firestore
+// continua protegendo os dados entre instâncias. Uma falha só rejeita a chamada de origem.
+function serializeCalls<Args extends unknown[], T>(write: (...args: Args) => Promise<T>) {
+  let tail = Promise.resolve();
+  return (...args: Args) => {
+    const pending = tail.then(() => write(...args));
+    tail = pending.then(() => undefined, () => undefined);
+    return pending;
+  };
+}
+
 export const firestoreProductionWriteRepository: ProductionWriteRepository = {
-  createColumn, updateColumn, deleteColumn, reorderColumns, seedDefaultColumns,
-  createLot, updateLot, reorderLotsInColumn, deleteLot, createComment, changeComment,
+  createColumn, updateColumn, deleteColumn, reorderColumns,
+  seedDefaultColumns: serializeCalls(seedDefaultColumns),
+  createLot: serializeCalls(createLot),
+  updateLot, reorderLotsInColumn, deleteLot, createComment, changeComment,
 };
