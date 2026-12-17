@@ -11,6 +11,7 @@ export type SupplyCandidates = { version: number; catalog: { id: number; sku: st
 
 export type SupplyLocation = { id: number; name: string; physical: number | null; virtual: number | null };
 export type SupplyMirror = {
+    semi?: boolean;
     tags: import('@/lib/finished/classification').SupplyTag[];
     parent?: boolean;
     unit?: string;

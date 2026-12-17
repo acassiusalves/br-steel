@@ -8,6 +8,7 @@ import { outstanding, type Product } from '@/lib/finished/model';
 import type { WriteActor } from './write-audit';
 import type { Pool, PoolClient } from 'pg';
 import { postgresOnlyRepository } from './source';
+import { classifications } from '@/lib/finished/classification';
 import { withOperationalWrite } from './postgres-write';
 import { recordWriteAudit } from './write-audit';
 import { OperationError } from '@/server/operations/common';
@@ -19,10 +20,14 @@ async function production(db: Pool | PoolClient, id?: string) {
     `select o.id, o.number::int, o.sku, ${id ? `o.material_state, ${executedStepsSql} as cost_steps,
     (select b.params->'brSteelRecipes'->(o.sheet_id::text) from brsteel_pcp.production_order_batches b where b.id=o.batch_id) as recipe,` : ''} coalesce((select sum(quantity) from brsteel_pcp.production_order_losses where order_id=o.id),0)::float8 as losses, o.status <> 'concluido' as open,
  greatest(0,o.quantity-coalesce((select sum(quantity) from brsteel_pcp.production_order_losses where order_id=o.id),0))::float8 as quantity
- from brsteel_pcp.production_orders o where o.parent_order_id is null and o.kind='semanal'
+ from brsteel_pcp.production_orders o where (
+   (o.parent_order_id is null and o.kind='semanal') or
+   (o.kind='corte' and o.parent_order_id is not null and exists
+     (select 1 from brsteel_finished.products p where p.sku=o.sku and p.body->>'semiAccount'=$2)))
+
  and o.status in ('a_produzir','produzindo','concluido') and ($1::uuid is null or o.id=$1)
  order by o.updated_at desc`,
-    [id ?? null],
+    [id ?? null, account()],
   );
   return rows.map(({ material_state: materials, cost_steps, recipe, ...op }) => {
     if (materials?.phase === 'settled' || cost_steps)
@@ -66,6 +71,8 @@ export async function receiveCompletedOrder(db: PoolClient, orderId: string, act
   // OPs antigas ou de itens fora do controle de acabados seguem o fluxo de recebimento manual.
   if (!row) return;
   const product: Product = row.product;
+  if (product.semiAccount && product.semiAccount !== account())
+    throw new OperationError('STOCK_CONFLICT', 'Confira a conta do semiacabado.', 409);
   const state: State = { products: [product], lots: row.lots ?? [], events: row.events ?? [] };
   const quantity = outstanding(state.lots, op);
   if (!quantity || state.lots.some(l => l.automatic)) return;
@@ -141,15 +148,21 @@ export function createFinishedRepository(pool: Pool) {
           const op = change.op ? (await production(db, change.op))[0] : undefined;
           const before = new Map(state.lots.map((l) => [l.code, JSON.stringify(l)]));
           const event = await run(state, op);
-          if (event.classification && event.classification.value !== 'supply') {
+          const affected = event.sku ?? event.lines[0]?.sku;
+          const tag = event.classification;
+          const previous = tag?.value === 'supply' ? classifications(state.events, tag.account) : null;
+          const guard = tag?.items.filter(i => !previous || previous.byId(i.id)?.value === 'semi').map(i => i.sku) ??
+            (affected && ['configure', 'startTransfer', 'transfer', 'count'].includes(event.action) &&
+              state.products.some(p => p.sku === affected && p.semiAccount) ? [affected] : []);
+          if (guard.length) {
             if (!(await db.query('select pg_try_advisory_xact_lock(16122026) locked')).rows[0].locked)
               throw new OperationError('STALE', 'Aguarde a movimentação de insumos.', 409);
             const held = await db.query(`select 1 from brsteel_pcp.production_orders o,
               jsonb_array_elements(o.material_state->'lines') line
               where o.material_state->>'committed'='true' and line->>'sku'=any($1::text[])
               and ((line->>'reserved')::numeric>0 or (line->>'pendingMirror')::numeric>0
-                or o.material_state->'pending'->>'sku'=line->>'sku') limit 1`, [event.classification.items.map(i => i.sku)]);
-            if (held.rowCount) throw new OperationError('STALE','Insumo com reserva ou consumo pendente em OP.',409);
+                or o.material_state->'pending'->>'sku'=line->>'sku') limit 1`, [guard]);
+            if (held.rowCount) throw new OperationError('STALE','Material com reserva ou consumo pendente em OP.',409);
           }
           if (event.sku) {
             const p = state.products.find((p) => p.sku === event.sku);

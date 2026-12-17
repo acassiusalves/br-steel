@@ -60,12 +60,13 @@ export type ProductSheetSummary = {
 export type ProductSheetStep = { operationId: string; predecessorOperationId: string | null; plannedMinutes: number | null; notes: string | null };
 export type ProductSheetComponent = { componentSku: string; componentName: string | null; quantity: number; operationId: string | null };
 export type MaterialOption = {
+  semi?: boolean;
   referenceCost?: number;
   ref: string; sku: string; name: string; unit: string;
   tags: import('@/lib/finished/classification').SupplyTag[];
 };
 export type SheetCatalog = {
-  products: { sku: string; name: string }[];
+  products: { sku: string; name: string; semi?: boolean }[];
   materials: MaterialOption[];
   excluded: number;
 };

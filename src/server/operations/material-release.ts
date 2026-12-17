@@ -31,9 +31,9 @@ export async function stockCommitments(ctx: AccessContext) {
 function available(stock: Awaited<ReturnType<typeof materialStock>>, line: Allocation) {
   const item = stock.bySku.get(line.sku);
   if (!item || item.estoqueAtual == null || stockIssue(item, line.ref, line.unit) || item.source !== line.source ||
-      item.local?.id !== line.supplyId || (item.local?.stockControl?.deposit ?? null) !== line.deposit)
+      item.local?.id !== line.supplyId || (item.lotDeposit ?? item.local?.stockControl?.deposit ?? null) !== line.deposit)
     conflict('Confira o saldo, a unidade e o vínculo de ' + line.sku + '.');
-  if (line.source === 'local' && (!item.local?.id || item.local.unidade?.trim() !== line.unit))
+  if (line.source === 'local' && !item.remote?.semi && (!item.local?.id || item.local.unidade?.trim() !== line.unit))
     conflict('Revise a unidade do cadastro local de ' + line.sku + '.');
   const held = stock.holds.get(line.sku);
   return precision(item.estoqueAtual - (held?.reserved ?? 0) - (held?.pendingMirror ?? 0) + line.reserved);
@@ -95,7 +95,9 @@ export async function changeMaterials(ctx: AccessContext, raw: unknown) {
           const planned = precision(row.needed);
           if (row.issue || !item || planned <= 0) conflict('Confira o vínculo e o consumo de ' + row.sku + '.');
           const line: Allocation = { ref, sku: row.sku, name: row.name, unit: row.unit, planned, source: item.source,
-            supplyId: item.local?.id, deposit: item.local?.stockControl?.deposit ?? null, reserved: 0, consumed: 0, pendingMirror: 0 };
+            supplyId: item.local?.id, deposit: item.lotDeposit ?? item.local?.stockControl?.deposit ?? null, reserved: 0, consumed: 0, pendingMirror: 0 };
+          if (item.lotDeposit != null && !Number.isSafeInteger(planned))
+            conflict('A reserva de semiacabados com lotes exige peças inteiras.');
           const free = available(stock, line);
           if (free < planned) conflict('Saldo livre insuficiente para ' + row.sku + '. Faltam ' +
             precision(planned - Math.max(0, free)).toLocaleString('pt-BR', { maximumFractionDigits: 8 }) + ' ' + row.unit + '.');
@@ -124,7 +126,7 @@ export async function changeMaterials(ctx: AccessContext, raw: unknown) {
       const item = stock.bySku.get(line.sku)!;
       const price = line.source === 'local' ? item.local?.precoCusto : item.remote?.cost;
       const unitCost = price && price > 0 && price <= 1e12 && precision(price) > 0 ? precision(price) : undefined;
-      if (line.source === 'local') {
+      if (line.source === 'local' && !item.remote?.semi) {
         // A intenção é durável antes da saída. Uma repetição usa o mesmo ID no Firestore ou PostgreSQL.
         // Protege também o excedente autorizado se for necessário retomar a baixa.
         line.reserved = Math.max(line.reserved, quantity);

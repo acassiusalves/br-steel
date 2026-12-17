@@ -55,10 +55,11 @@ export function StockWorkspace() {
   const [page, setPage] = useState(1);
   const revision = useRef(0);
   const [readError, setReadError] = useState('');
+  const endpoint = path === '/estoque' ? api + '?view=inventory' : api;
   const load = useCallback(async () => {
     const current = ++revision.current;
     try {
-      const res = await fetch(api, { cache: 'no-store' });
+      const res = await fetch(endpoint, { cache: 'no-store' });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error);
       if (current === revision.current) {
@@ -68,7 +69,7 @@ export function StockWorkspace() {
     } catch (e) {
       if (current === revision.current) setReadError(String(e));
     }
-  }, []);
+  }, [endpoint]);
   const { save, busy, error: writeError, notice, setNotice, setError, sending } = useMovement(data, load);
   useEffect(() => {
     void load();

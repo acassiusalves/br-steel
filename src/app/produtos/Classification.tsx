@@ -24,17 +24,18 @@ export function Classify({ info, selection, done }: {
   const [loading, wait] = useState(false);
   const [version, capture] = useState(0);
   const { busy, save, error, setError } = useMovement(info, done);
+  const actionLabel = value === 'unknown' ? 'Usar regra automática' : classNames[value];
   const selected = rows.filter((r) => marked.has(r.id));
   function available() {
     const registered = new Set(info.products.map((p) => p.sku));
-    return info.catalog.filter((r) => !registered.has(r.sku) && !r.unkeyed && !r.ambiguous && !r.conflict);
+    return info.catalog.filter((r) => !registered.has(r.sku) && !r.excludedFromInventory && !r.unkeyed && !r.ambiguous && !r.conflict);
   }
   function review(input: string) {
     paste(input);
     mark(new Set());
     setError('');
     const codes = new Set(input.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
-    const matches = available().filter((r) => r.classification === 'unknown' && codes.has(r.sku));
+    const matches = available().filter((r) => r.active && r.savedClassification === 'unknown' && codes.has(r.sku));
     setRows(matches);
     for (const r of matches) codes.delete(r.sku);
     const excluded = codes.size ? ' Fora da seleção por código ausente, repetido ou já classificado — ' +
@@ -70,10 +71,10 @@ export function Classify({ info, selection, done }: {
       }
       const matches = valid.flatMap((r) => {
         const name = names.get(r.sku);
-        return name && r.classification === 'unknown' ? [{ ...r, local: name }] : [];
+        return name && r.active && r.savedClassification === 'unknown' ? [{ ...r, local: name }] : [];
       });
       setRows(matches);
-      report(matches.length + ' correspondência(s) por SKU único entre itens sem classificação e insumos cadastrados. Confira os nomes antes de marcar.');
+      report(matches.length + ' correspondência(s) por SKU único entre itens automáticos e insumos cadastrados. Confira os nomes antes de marcar.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Não foi possível consultar os insumos.');
     } finally {
@@ -88,7 +89,7 @@ export function Classify({ info, selection, done }: {
       <DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto bg-card">
         <DialogTitle>{selection ? 'Classificar itens' : 'Comparar com insumos'}</DialogTitle>
         <DialogDescription>
-          A classificação fica no BR Steel. Ela não altera o Bling nem movimenta saldos. Insumos ficam fora dos lotes de acabados e do picking.
+          Itens ativos são produtos por padrão. Insumos e semiacabados ficam fora do picking de vendas. A alteração vale só no BR Steel e não movimenta saldos.
         </DialogDescription>
         {!selection && <p className="text-sm">Para marcar outros itens, selecione as linhas na grade de Produtos e clique em Classificar.</p>}
         {!selection && <label className="grid gap-1 text-sm font-medium">
@@ -110,23 +111,30 @@ export function Classify({ info, selection, done }: {
               <input type="checkbox" className="mt-1" checked={marked.has(r.id)} disabled={busy || (!marked.has(r.id) && selected.length >= 500)}
                 onChange={(e) => {const next = new Set(marked); if(e.target.checked) next.add(r.id); else next.delete(r.id); mark(next);}} />
               <span className="break-words"><strong>{r.sku}</strong> · {r.name}
-                <span className="block text-xs text-muted-foreground">ID {r.id} · {classNames[r.classification ?? 'unknown']}</span>
+                <span className="block text-xs text-muted-foreground">ID {r.id} · {classNames[r.classification ?? 'unknown']}{r.savedClassification === 'unknown' && r.active && ' · automático'}</span>
                 {r.local && <span className="block">Cadastro de insumos · {r.local}</span>}
               </span>
             </label>)}
           </div>
           {selection && <label className="grid gap-1 text-sm">Classificar como
             <select value={value} className={field} disabled={busy} onChange={(e) => change(e.target.value as ItemClass)}>
-              <option value="supply">Insumo</option><option value="product">Produto</option>
-              <option value="unknown">Sem classificação</option>
+              <option value="supply">Insumo</option><option value="product">Produto</option><option value="semi">Semiacabado</option>
+              <option value="unknown">Usar regra automática</option>
             </select>
           </label>}
         </>}
+        {selection && value === 'semi' && <p className="text-sm text-muted-foreground">
+          Selecione itens simples fabricados para montagem. Consulte o saldo em Estoque → Semiacabados.
+          Para controlar lotes e imprimir etiquetas, configure a origem e o depósito em Editar produto.
+        </p>}
+        {selection && value === 'unknown' && <p className="text-sm text-muted-foreground">
+          A marcação salva, inclusive por importação de tags, será removida. Cadastros locais de insumos continuam como insumos.
+        </p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {version !== info.version && <p role="alert">O estoque mudou. Feche e revise a seleção.</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" disabled={busy || loading} onClick={() => toggle(false)}>Cancelar</Button>
-          <Button disabled={busy || !selected.length || version !== info.version || selected.every((r) => r.classification === value)}
+          <Button disabled={busy || !selected.length || version !== info.version || selected.every((r) => r.savedClassification === value)}
             onClick={async () => {
               const items = selected.map(({ id, sku }) => ({ id, sku }));
               if (await save({ action: 'classify', items, value })) {
@@ -137,7 +145,7 @@ export function Classify({ info, selection, done }: {
                   changes.close();
                 }
               }
-            }}>{busy ? 'Salvando…' : 'Confirmar · ' + classNames[value] + ' (' + selected.length + ')'}</Button>
+            }}>{busy ? 'Salvando…' : 'Confirmar · ' + actionLabel + ' (' + selected.length + ')'}</Button>
         </div>
       </DialogContent>
     </Dialog>

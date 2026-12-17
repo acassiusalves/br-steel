@@ -60,7 +60,7 @@ export function createIndex(d?: Overview) {
       const balance = balances.get(sku);
       const lots = d?.lots.filter((l) => l.sku === sku) ?? [];
       const total = onHand(lots, sku);
-      const stock = b?.locations
+      const stock = p?.semiAccount && p.owner === 'local' ? total : b?.locations
         ? b.virtual
         : p?.transit
           ? 0
@@ -77,7 +77,7 @@ export function createIndex(d?: Overview) {
           p,
           b,
           conflict,
-          classification: conflict ? 'unknown' as const : p ? 'product' as const : b?.classification ?? 'unknown' as const,
+          classification: conflict ? 'unknown' as const : p ? (p.semiAccount ? 'semi' as const : 'product' as const) : b?.classification ?? 'unknown' as const,
           balance,
           total,
           stock,
@@ -121,8 +121,8 @@ export function CatalogDetails({ info, sku, index }: { info: Overview; sku: stri
         <p>
           {r?.label ?? 'Sem confirmação'} {b && ' · ID ' + b.id} · {p?.group ?? b?.format}
         </p>
-        <p>{p?.kind === 'virtual' ? 'Kit virtual' : p ? 'Produto acabado' : 'Sem classificação interna'}</p>
-        {info.admin && !b?.ambiguous && !b?.unkeyed && (
+        <p>{p?.kind === 'virtual' ? 'Kit virtual' : p && !p.semiAccount ? 'Produto acabado' : classNames[r?.classification ?? 'unknown']}</p>
+        {info.admin && r?.classification !== 'supply' && !r?.conflict && !b?.ambiguous && !b?.unkeyed && (
           <Link className="underline" href={'/estoque?area=Cadastro&sku=' + encodeURIComponent(sku)}>
             Configurar produto
           </Link>

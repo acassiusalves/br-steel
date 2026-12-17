@@ -58,8 +58,20 @@ export async function sheetCatalog(ctx: AccessContext) {
       referenceCost: s && control?.source !== 'bling' ? s.precoCusto : p.cost,
     });
   }
+  // Um semiacabado pode ser o resultado de uma ficha e material de outra.
+  for (const { id, sku } of tags.semiItems) {
+    const p = byId.get(id);
+    const tracked = state.products.find(x => x.sku === sku);
+    if (!p?.active || p.sku !== sku || p.format !== 'S' || p.ambiguous || p.unkeyed || p.conflict ||
+        registered.has(sku) || (tracked && (tracked.blingId !== id || tracked.semiAccount !== owner))) {
+      excluded++;
+      continue;
+    }
+    materials.set(sku, { sku, name: p.name, unit: p.unit?.trim() || 'UN', tags: [], semi: true,
+      ref: JSON.stringify(['semi', owner, id]), referenceCost: tracked?.owner === 'local' ? undefined : p.cost });
+  }
   for (const s of local) {
-    if (s.codigo && tags.supplies.has(s.codigo)) continue;
+    if (s.codigo && (tags.supplies.has(s.codigo) || tags.semiBySku.has(s.codigo))) continue;
     if (!s.codigo || s.stockControl || counts.get(s.codigo) !== 1 || finishedSkus.has(s.codigo)) {
       excluded++;
       continue;
@@ -80,7 +92,8 @@ export async function sheetCatalog(ctx: AccessContext) {
     products.set(p.sku, p.name);
   }
   return result<SheetCatalog>({
-    products: [...products].map(([sku, name]) => ({ sku, name })).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+    products: [...products].filter(([sku]) => !tags.semiBySku.has(sku) || materials.get(sku)?.semi)
+      .map(([sku, name]) => ({ sku, name, semi: materials.get(sku)?.semi })).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
     materials: [...materials.values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')), excluded,
   }, 'mixed');
 }
@@ -90,7 +103,7 @@ export async function validateSheetMaterials(ctx: AccessContext, sheet: SheetInp
   const { data } = await sheetCatalog(ctx);
   const byRef = new Map(data.materials.map(m => [m.ref, m]));
   if (!data.products.some(p => p.sku === sheet.sku))
-    throw new OperationError('INVALID_INPUT', 'Selecione um produto acabado válido para vincular insumos.');
+    throw new OperationError('INVALID_INPUT', 'Selecione um produto ou semiacabado válido para vincular materiais.');
   for (const m of sheet.materials) {
     const item = byRef.get(m.ref);
     if (!item || item.sku !== m.sku || (item.unit && item.unit !== m.unit))

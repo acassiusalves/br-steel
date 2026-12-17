@@ -9,7 +9,9 @@ import { orderMaterials } from '@/server/persistence/postgres-material-needs';
 import { requireOperation, requireWebPage, result } from './common';
 import { localSupplies } from './engineering-materials';
 import { orderCost } from '@/lib/pcp/material-cost';
-import { consumptionMirror, supplyMirror } from './supply-mirror';
+import { productionMirror } from './supply-mirror';
+import { finished } from '@/server/persistence/finished';
+import { onHand } from '@/lib/finished/model';
 
 const uuid = z.string().uuid();
 const planned = z.object({
@@ -26,7 +28,7 @@ const schema = z.discriminatedUnion('scope', [
 export function stockIssue(stock: StockRow, ref: string, unit: string) {
   if (stock.issue) return stock.issue;
   const remote = stock.remote;
-  const remoteRef = remote && JSON.stringify(['bling', remote.account, remote.id]);
+  const remoteRef = remote && JSON.stringify([remote.semi ? 'semi' : 'bling', remote.account, remote.id]);
   const localRef = stock.local && JSON.stringify(['local', stock.local.id]);
   if (ref !== remoteRef && !(ref === localRef && stock.source === 'local')) return 'Vínculo alterado';
   if (stock.source === 'bling' && (remote?.inactive || remote?.unavailable)) return 'Cadastro indisponível';
@@ -36,10 +38,38 @@ export function stockIssue(stock: StockRow, ref: string, unit: string) {
 }
 
 export async function materialStock(ctx: AccessContext, costing = false) {
-  const [local, mirror, states] = await Promise.all([localSupplies(), costing ? consumptionMirror(ctx) : supplyMirror(ctx), allocations.active()]);
+  const [local, mirror, states] = await Promise.all([localSupplies(), productionMirror(ctx, costing), allocations.active()]);
   const stock = combineStock(local.map(inventoryItem), mirror.data, null);
+  const holds = commitments(states);
+  const parts = stock.filter(s => s.remote?.semi);
+  if (parts.length) {
+    const state = await finished.load(false);
+    const products = new Map(state.products.map(p => [p.sku, p]));
+    for (const s of parts) {
+      const remote = s.remote!;
+      const p = products.get(remote.sku);
+      if (s.local || remote.inactive || remote.unavailable || (p &&
+          (p.transit || p.blingId !== remote.id || p.semiAccount !== remote.account))) {
+        s.issue = 'Revise o controle do semiacabado';
+        continue;
+      }
+      if (!p) continue;
+      s.lotDeposit = p.deposit;
+      const locations = remote.locations.filter(l => l.id === p.deposit);
+      const location = locations.length === 1 ? locations[0] : undefined;
+      s.source = p.owner;
+      s.location = location?.name ?? 'Dep. ' + p.deposit;
+      const tracked = onHand(state.lots, p.sku);
+      // O consumo já reduziu os lotes. O cálculo do saldo livre desconta a baixa
+      // pendente do espelho uma vez, inclusive quando o ERP ainda não a registrou.
+      const pending = holds.get(p.sku)?.pendingMirror ?? 0;
+      s.estoqueAtual = p.owner === 'local' ? tracked :
+        location?.physical == null ? null : Math.min(location.physical, tracked + pending);
+      s.issue = s.estoqueAtual == null ? 'Saldo do depósito indisponível' : undefined;
+    }
+  }
   const bySku = new Map(stock.map(s => [s.supply.codigo, s]));
-  return { bySku, warnings: mirror.warnings, holds: commitments(states) };
+  return { bySku, warnings: mirror.warnings, holds };
 }
 
 export async function materialNeeds(ctx: AccessContext, raw: unknown) {

@@ -7,6 +7,7 @@ export function Register({ data, sku, select, save }: Props) {
   const [code, setCode] = useState(sku);
   const old = data.products.find((p) => p.sku === code);
   const item = data.catalog.find((p) => p.sku === code);
+  const semi = item?.classification === 'semi' || !!old?.semiAccount;
   return (
     <form
       className="space-y-5"
@@ -28,7 +29,7 @@ export function Register({ data, sku, select, save }: Props) {
         if (ok) select(code);
       }}
     >
-      <h3 className="font-semibold">Identificar produto final</h3>
+      <h3 className="font-semibold">{semi ? 'Configurar semiacabado' : 'Identificar produto final'}</h3>
       <p className="text-sm text-muted-foreground">
         Use o código exato do cadastro. A configuração é interna e não publica produtos no ERP. Para alterar o
         depósito ou a fonte, use Transferência.
@@ -45,11 +46,11 @@ export function Register({ data, sku, select, save }: Props) {
       <div key={code} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Field label="Nome" name="name" initial={old?.name ?? item?.name} />
         <Field
-          label="ID Bling • obrigatório para espelhar"
+          label={semi ? 'ID Bling do semiacabado' : 'ID Bling • obrigatório para espelhar'}
           type="number"
           name="id"
           initial={old?.blingId ?? item?.id}
-          required={false}
+          required={semi}
         />
         <Field label="GTIN opcional" name="gtin" initial={old?.gtin ?? item?.gtin} required={false} />
         <Field label="Grupo de variação opcional" name="group" initial={old?.group} required={false} />
@@ -57,14 +58,13 @@ export function Register({ data, sku, select, save }: Props) {
         <label className="grid gap-1 text-sm">
           Formato
           <select className={field} name="kind" defaultValue={old?.kind}>
-            <option value="final">Acabado ou kit físico</option>
-            <option value="virtual">Kit virtual do Bling</option>
+            <option value="final">{semi ? 'Semiacabado físico' : 'Acabado ou kit físico'}</option>
+            {!semi && <option value="virtual">Kit virtual do Bling</option>}
           </select>
         </label>
       </div>
       <label className="block text-sm">
-        <input type="checkbox" required /> Confirmei o formato e a identificação. Insumos e cortes estão fora deste
-        cadastro.
+        <input type="checkbox" required /> Confirmei o formato e a identificação. {semi ? 'O semiacabado será usado na produção e ficará fora do picking de vendas.' : 'Insumos ficam fora deste cadastro.'}
       </label>
       {item?.classification === 'supply' && <p role="alert">Este SKU é um insumo. Revise a classificação em Produtos.</p>}
       <Button disabled={item?.conflict || item?.classification === 'supply'}>{old ? 'Atualizar cadastro' : 'Salvar produto'}</Button>
@@ -88,7 +88,7 @@ export function Receiving(props: Props) {
   const balance = data.balances.find((b) => b.sku === sku)?.balance;
   return (
     <div className="space-y-5">
-      <h3 className="font-semibold">Receber produtos acabados</h3>
+      <h3 className="font-semibold">Receber acabados e semiacabados</h3>
       <div className="flex flex-wrap gap-2">
         {(
           [
@@ -116,7 +116,7 @@ export function Receiving(props: Props) {
               select(pending.find((x) => x.id === e.target.value)?.sku ?? '');
             }}
           >
-            <option value="">Escolha uma OP de produto final cadastrado</option>
+            <option value="">Escolha uma OP com controle de lotes</option>
             {pending.map((o) => (
               <option key={o.id} value={o.id}>
                 OP {o.number} · {o.sku} · {outstanding(data.lots, o)} de {o.quantity} restantes · {o.losses ?? 0}{' '}

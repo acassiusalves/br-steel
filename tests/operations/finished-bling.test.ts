@@ -5,6 +5,8 @@ import { lookup, overview, move } from '@/server/operations/finished';
 import { salesReadRepository } from '@/server/persistence/sales';
 import { finished } from '@/server/persistence/finished';
 import { context } from './fixtures';
+import { readFinishedCatalog } from '@/server/operations/stock';
+import { inventoryView } from '@/lib/finished/inventory';
 
 vi.mock('@/server/integrations/bling', () => ({ blingGetWithoutRefresh: vi.fn(), sendFinishedEntry: vi.fn() }));
 vi.mock('@/server/operations/maintenance', () => ({ requireCoreWritesEnabled: vi.fn() }));
@@ -18,6 +20,7 @@ vi.mock('@/server/persistence/finished', () => ({
     sheets: vi.fn(async () => []),
   },
 }));
+vi.mock('@/server/operations/engineering-materials', () => ({ localSupplies: async () => [{ codigo: 'CHAPA' }] }));
 vi.mock('@/server/operations/stock', () => ({
   readFinishedCatalog: vi.fn(async () => ({ catalog: [], warnings: [] })),
 }));
@@ -151,4 +154,72 @@ it('revalida o saldo na finalização e aceita venda já baixada sem uma segunda
   expect((await move(context(), request)).replayed).toBe(true);
   expect(finished.write).toHaveBeenCalledTimes(1);
   expect(sendFinishedEntry).not.toHaveBeenCalled();
+});
+
+const catalogItems = (codes: string[], firstId: number) => catalogFromRows(codes.map((codigo, i) =>
+  ({ ...item, codigo, id: firstId + i, formato: codigo === 'PAI' ? 'V' : 'S' }))).map(row =>
+  ({ ...row, cost: row.cost, physicalAsOf: row.asOf, source: 'bling' as const }));
+
+const inventory = (data: Awaited<ReturnType<typeof overview>>, depot: string, classification = '') =>
+  inventoryView(data, { term: '', source: '', depot, classification, onlyMissingCost: false });
+
+it('filtra produtos e semiacabados sem lote por depósito e mantém o total da conta separado', async () => {
+  const catalog = catalogItems(['GRELHA', 'TELA', 'CHAPA', 'PAI', 'LOCAL'], 81);
+  catalog[0].physical = 10;
+  vi.mocked(readFinishedCatalog).mockResolvedValue({ catalog, catalogAsOf: '2026-08-01T00:00:00Z', warnings: [] });
+  vi.mocked(finished.load).mockResolvedValue({
+    version: 1, lots: [],
+    products: [{ ...product, kind: 'final', sku: 'LOCAL', owner: 'local', account: 'local', blingId: 85, parts: [] }],
+    events: [{ id: 'tag', actor: 'teste', at: catalog[0].asOf, note: '', lines: [], action: 'classify',
+      classification: { account: account(), value: 'semi', items: [{ id: 82, sku: 'TELA' }] } }],
+  });
+  reader.mockResolvedValueOnce({ data: [
+    { produto: { id: 82 }, depositos: [{ id: 12, saldoFisico: 4 }] },
+    { produto: { id: 81 }, depositos: [{ id: 11, saldoFisico: 10, saldoVirtual: 9 }, { id: 12, saldoFisico: 0 }] },
+  ] });
+  const data = await overview(context(), new URLSearchParams('view=inventory'));
+  expect(inventory(data, '11').rows).toMatchObject([{ sku: 'GRELHA', physical: 10, virtual: 9 }]);
+  expect(inventory(data, '12').rows).toMatchObject([{ sku: 'GRELHA', physical: 0, virtual: null }]);
+  expect(inventory(data, '12', 'semi').rows).toMatchObject([{ sku: 'TELA', physical: 4 }]);
+  expect(inventory(data, '').totals.quantity).toBe(10);
+  const again = await overview(context(), new URLSearchParams('view=inventory'));
+  expect(inventory(again, '11').totals.quantity).toBe(10);
+  expect(reader).toHaveBeenCalledTimes(1);
+  const url = new URL(reader.mock.calls[0][0]);
+  expect(url.pathname).toBe('/Api/v3/estoques/saldos');
+  expect(url.searchParams.getAll('idsProdutos[]')).toEqual(['81', '82']);
+  expect(sendFinishedEntry).not.toHaveBeenCalled();
+});
+
+it('avisa sobre depósitos indisponíveis sem atribuir o saldo total a um depósito', async () => {
+  const catalog = catalogItems(['ITEM'], 91);
+  catalog[0].physical = 10;
+  vi.mocked(readFinishedCatalog).mockResolvedValueOnce({ catalog, catalogAsOf: '2026-08-01T00:00:00Z', warnings: [] });
+  vi.mocked(finished.load).mockResolvedValue({ version: 0, events: [], products: [], lots: [] });
+  reader.mockRejectedValueOnce(new Error('indisponível'));
+  const data = await overview(context(), new URLSearchParams('view=inventory'));
+  expect(data.warnings.join(' ')).toMatch(/depósito/);
+  expect(inventory(data, '').totals.quantity).toBe(10);
+  expect(inventory(data, '11').rows).toEqual([]);
+});
+
+it('preserva o primeiro grupo de 50 saldos e repete a leitura incompleta sem aceitar depósitos duplicados', async () => {
+  const catalog = catalogItems(Array.from({ length: 51 }, (_, i) => 'SKU-' + i), 101);
+  vi.mocked(readFinishedCatalog).mockResolvedValue({ catalog, catalogAsOf: catalog[0].asOf, warnings: [] });
+  vi.mocked(finished.load).mockResolvedValue({ version: 0, events: [], products: [], lots: [] });
+  const first = catalog.slice(0, 50).map(({ id }) => ({ produto: { id }, depositos: [{ id: 3, saldoFisico: 1 }] }));
+  const last = { produto: { id: 151 }, depositos: [{ id: 3, saldoFisico: 3 }, { id: 3, saldoFisico: 4 }] };
+  reader.mockResolvedValueOnce({ data: first }).mockRejectedValueOnce(new Error('indisponível'))
+    .mockResolvedValueOnce({ data: first }).mockResolvedValueOnce({ data: [last] })
+    .mockResolvedValueOnce({ data: first }).mockResolvedValueOnce({ data: [{ ...last, depositos: last.depositos.slice(0, 1) }] });
+  const load = () => overview(context(), new URLSearchParams('view=inventory'));
+  for (const partial of [await load(), await load()]) {
+    expect(partial.warnings.join(' ')).toMatch(/depósito/);
+    expect(inventory(partial, '3').totals.quantity).toBe(50);
+  }
+  const complete = await load();
+  expect(complete.warnings).toEqual([]);
+  expect(inventory(complete, '3').totals.quantity).toBe(53);
+  expect(reader.mock.calls.map(([url]) => new URL(url).searchParams.getAll('idsProdutos[]').length))
+    .toEqual([50, 1, 50, 1, 50, 1]);
 });

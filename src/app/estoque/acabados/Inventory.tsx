@@ -37,11 +37,13 @@ import {
   DropdownMenuCheckboxItem as Check,
 } from '@/components/ui-v2/dropdown-menu';
 import { notifyOperationsChanged } from '@/lib/operation-client';
+import { inventoryView } from '@/lib/finished/inventory';
 import { lotValueCents, canPrintLot, type Lot, type Overview } from '@/lib/finished/model';
 import { date, money, field, type Props } from './controls';
 import { Pager } from './Pager';
 import EstoqueClient from '../EstoqueClient';
 
+const units = (n: number) => n.toLocaleString('pt-BR', { maximumFractionDigits: 6 });
 const origin = { opening: 'Saldo inicial', production: 'Produção', external: 'Externa' };
 const status = { pending: 'Aguardando Bling', active: 'Ativo', void: 'Anulado' };
 type Go = (area: string, sku?: string, lot?: string, codes?: string[], search?: string) => void;
@@ -150,9 +152,10 @@ export function Inventory({
 }: Props & { go: Go; lotsPage: boolean; refresh: () => Promise<void> }) {
   const params = useSearchParams();
   const [term, search] = useState(params.get('q') || (!params.get('area') ? params.get('sku') : '') || '');
-  const depot =
-    params.get('deposito') ??
-    (params.has('sku') && !params.has('area') ? '' : String(data.preview?.deposit ?? ''));
+  const depot = params.get('deposito') ?? '';
+  const [productClass, setClassification] = useState('');
+  const semi = params.get('tab') === 'semiacabados';
+  const classification = semi ? 'semi' : productClass;
   function filter(value: string) {
     const query = new URLSearchParams(params.toString());
     query.set('deposito', value);
@@ -172,10 +175,9 @@ export function Inventory({
   const input = useRef<HTMLInputElement>(null);
   const products = new Map(data.products.map((p) => [p.sku, p]));
   const matches = (...fields: unknown[]) => fields.join(' ').toLowerCase().includes(term.trim().toLowerCase());
-  const lots = data.lots
+  const lots = (lotsPage ? data.lots : [])
     .filter(
       (l) =>
-        (lotsPage || (l.status === 'active' && l.remaining > 0)) &&
         (!depot || String(l.deposit) === depot) &&
         (!source || source === l.owner) &&
         matches(
@@ -197,18 +199,11 @@ export function Inventory({
     items.length && items.every((l) => l.cost != null)
       ? items.reduce((n, l) => n + lotValueCents(l, entry ? l.quantity : l.remaining)!, 0) / 100
       : undefined;
-  const rows = new Map<string, Lot[]>();
-  for (const l of lots) {
-    if (onlyMissingCost && data.admin && l.cost != null) continue;
-    const key = group ? JSON.stringify([l.sku, l.owner, l.deposit, l.account]) : l.code;
-    const row = rows.get(key) ?? [];
-    row.push(l);
-    rows.set(key, row);
-  }
-
-  const current = Math.max(1, Math.min(page, Math.ceil(rows.size / size)));
+  const inventory = lotsPage ? null : inventoryView(data, { term, source, depot, classification, onlyMissingCost });
+  const count = inventory?.rows.length ?? lots.length;
+  const current = Math.max(1, Math.min(page, Math.ceil(count / size)));
   const start = (current - 1) * size;
-  const visible = [...rows.values()].slice(start, start + size);
+  const warehouses = inventory?.deposits ?? new Map(data.lots.map(l => [l.deposit, 'Dep. ' + l.deposit]));
   const columns = ['SN', 'Depósito', 'Tipo', 'Lote', ...(data.admin ? ['Custo Unit.', 'Custo Total'] : [])];
   const show = (name: string) => !hidden.includes(name);
   const searchBox = (
@@ -242,9 +237,9 @@ export function Inventory({
       }}
     >
       <option value="">Todos os depósitos</option>
-      {[...new Set(data.lots.map((l) => l.deposit))].map((d) => (
+      {[...warehouses].map(([d, name]) => (
         <option key={d} value={d}>
-          Dep. {d}
+          {name}
         </option>
       ))}
     </select>
@@ -305,7 +300,7 @@ export function Inventory({
             </Trigger>
             <Content align="end">
               <Item disabled={!data.ledger} onSelect={() => go('Receber')}>
-                Receber produto acabado
+                Receber produção
               </Item>
               {data.admin && (
                 <Item asChild>
@@ -355,7 +350,7 @@ export function Inventory({
     <Pager
       page={current}
       size={size}
-      total={rows.size}
+      total={count}
       set={setPage}
       resize={
         lotsPage
@@ -367,7 +362,7 @@ export function Inventory({
       }
     />
   );
-  if (lotsPage)
+  if (!inventory)
     return (
       <div className="ops-page">
         <header className="ops-header">
@@ -466,7 +461,7 @@ export function Inventory({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map(([l]) => (
+                {lots.slice(start, start + size).map((l) => (
                   <TableRow key={l.code}>
                     <TableCell>
                       {details(l)}
@@ -508,37 +503,14 @@ export function Inventory({
   for (const l of data.lots)
     if (l.status === 'active') available.set(l.sku, (available.get(l.sku) ?? 0) + l.remaining);
   const qtyFor = (sku: string) => available.get(sku) ?? 0;
-  const selectedProducts = data.products.filter(
-    (p) =>
-      (!source || p.owner === source) &&
-      (!depot || String(p.deposit) === depot) &&
-      (!term || matches(p.name, p.sku, p.gtin, p.group, p.deposit) || lots.some((l) => l.sku === p.sku)),
-  );
-  const alert = selectedProducts.filter(
-    (p) =>
-      p.transit || (p.kind === 'final' && p.owner === 'bling' && balances.get(p.sku)?.physical !== qtyFor(p.sku)),
-  );
-  const pending = data.lots.filter(
-    (l) =>
-      l.status === 'pending' &&
-      (!depot || String(l.deposit) === depot) &&
-      (!source || source === l.owner) &&
-      matches(l.sku, l.code, l.document, products.get(l.sku)?.name, l.deposit, l.opNumber),
-  );
-  const known = lots.filter((l) => l.cost != null);
-  const places = new Set(lots.map((l) => l.owner + '-' + l.account + '-' + l.deposit));
-  const stockScope = {
-    products: new Set(lots.map((l) => l.sku)).size,
-    warehouses: places.size,
-    lots: lots.length,
-  };
-  const stockTotals = {
-    quantity: sum(lots),
-    withoutCost: data.admin ? sum(lots) - sum(known) : 0,
-    pending: pending.length + alert.length,
-    value: cost(known),
-  };
-  const averageUnitCost = stockTotals.value != null && sum(known) ? stockTotals.value / sum(known) : null;
+  const { rows, totals, places } = inventory;
+  const matchesView = new Set(rows.map(row => row.sku));
+  const selectedProducts = data.products.filter(p => matchesView.has(p.sku) ||
+    (p.kind === 'virtual' && (!source || p.owner === source) && (!depot || String(p.deposit) === depot)
+      && (!classification || classification === 'finished') && !onlyMissingCost && matches(p.name, p.sku, p.gtin, p.group, p.deposit)));
+  const stockTotals = { ...totals, value: totals.valued ? totals.cents / 100 : undefined };
+  const averageUnitCost = totals.valued ? totals.cents / 100 / totals.valued : null;
+  const printable = inventory.lots.filter(canPrintLot);
   const hasAttention = stockTotals.withoutCost > 0 || stockTotals.pending > 0;
   return (
     <div className="ops-page">
@@ -546,37 +518,48 @@ export function Inventory({
         <div>
           <h1 className="ops-title">Estoque</h1>
           <p className="text-muted-foreground">
-            Controle entradas, custos e disponibilidade dos produtos acabados.
+            {semi ? 'Peças fabricadas para montagem. O saldo fica separado dos acabados e do picking de vendas.' : 'Controle entradas, custos e disponibilidade dos produtos acabados.'}
           </p>
         </div>
         {actions}
       </div>
       <Tabs
-        value={params.get('tab') === 'geral' ? 'geral' : 'local'}
+        value={params.get('tab') === 'geral' ? 'geral' : semi ? 'semiacabados' : 'local'}
         onValueChange={(v) => {
           const q = new URLSearchParams(params.toString());
           q.delete('tab');
-          if (v === 'geral') q.set('tab', v);
+          if (v !== 'local') q.set('tab', v);
+          q.delete('deposito');
+          q.delete('classe');
+          q.delete('q');
+          search('');
+          setPage(1);
+          setOnlyMissingCost(false);
+          setClassification('');
+          setSource('');
           window.history.replaceState(null, '', '/estoque' + (q.size ? '?' + q : ''));
         }}
       >
         <div className="ops-row">
           <TabsList>
             <TabsTrigger value="local">Estoque</TabsTrigger>
+            <TabsTrigger value="semiacabados">Semiacabados</TabsTrigger>
             <TabsTrigger value="geral">Visão geral</TabsTrigger>
           </TabsList>
           <span className="text-xs text-muted-foreground">
-            {data.preview ? 'Teste local · ' : ''}Saldos do Bling em Visão geral
+            {data.preview ? 'Teste local · ' : ''}Saldo físico do Bling e estoque local
           </span>
         </div>
-        <TabsContent value="local" className="mt-4 space-y-6">
+        <TabsContent value={semi ? "semiacabados" : "local"} className="mt-4 space-y-6">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <SummaryCard
               title="Unidades em estoque"
               icon={<Package className="h-4 w-4 text-muted-foreground" />}
-              value={Number(stockTotals.quantity)}
+              value={count === totals.unknown ? '—' : units(totals.quantity)}
             >
-              {<p className="text-xs text-muted-foreground">em {Number(stockScope.products)} produto(s)</p>}
+              <p className="text-xs text-muted-foreground">
+                {count} {semi ? (count === 1 ? 'semiacabado' : 'semiacabados') : count === 1 ? 'produto' : 'produtos'}{totals.unknown > 0 && ' · ' + totals.unknown + ' sem saldo físico informado'}
+              </p>
             </SummaryCard>
             {data.admin && (
               <SummaryCard
@@ -592,11 +575,11 @@ export function Inventory({
             <SummaryCard
               title="Onde está"
               icon={<Warehouse className="h-4 w-4 text-muted-foreground" />}
-              value={`${Number(stockScope.warehouses)} ${stockScope.warehouses === 1 ? 'depósito' : 'depósitos'}`}
+              value={places ? places + (places === 1 ? ' depósito' : ' depósitos') : count ? 'Todos os depósitos' : '—'}
             >
               {
                 <p className="text-xs text-muted-foreground">
-                  {Number(stockScope.lots)} {stockScope.lots === 1 ? 'lote' : 'lotes'} com saldo
+                  {inventory.lots.length} {inventory.lots.length === 1 ? 'lote' : 'lotes'} com saldo
                 </p>
               }
             </SummaryCard>
@@ -610,18 +593,18 @@ export function Inventory({
               className={cn(hasAttention && 'border-amber-300', onlyMissingCost && 'ring-2 ring-primary/30')}
               value={
                 stockTotals.withoutCost > 0 ? (
-                  <span className="text-amber-600">{Number(stockTotals.withoutCost)} un. sem custo</span>
+                  <span className="text-amber-600">{units(stockTotals.withoutCost)} un. sem custo</span>
                 ) : stockTotals.pending > 0 ? (
                   <span className="text-amber-600">{stockTotals.pending} pendência(s)</span>
                 ) : (
-                  <span className="text-muted-foreground">Tudo certo</span>
+                  <span className="text-muted-foreground">{count ? 'Tudo certo' : '—'}</span>
                 )
               }
             >
               {stockTotals.withoutCost > 0 && stockTotals.pending > 0 && (
                 <p className="text-xs text-muted-foreground">{stockTotals.pending} pendência(s) de estoque</p>
               )}
-              {data.admin && !hasAttention && (
+              {data.admin && !hasAttention && count > 0 && (
                 <p className="text-xs text-muted-foreground">Nenhuma unidade sem custo</p>
               )}
               {(stockTotals.withoutCost > 0 || onlyMissingCost) && (
@@ -630,7 +613,7 @@ export function Inventory({
                   size="sm"
                   className="h-auto p-0 text-xs"
                   aria-pressed={onlyMissingCost}
-                  onClick={() => setOnlyMissingCost((value) => !value)}
+                  onClick={() => { setPage(1); setOnlyMissingCost(value => !value); }}
                 >
                   {onlyMissingCost ? 'Mostrar tudo' : 'Ver na lista'}
                 </Button>
@@ -640,25 +623,28 @@ export function Inventory({
           <section className="ops-panel overflow-hidden rounded-lg shadow-none">
             <div className="ops-row p-6 border-b">
               <div>
-                <h2 className="text-2xl font-semibold leading-none tracking-tight">Produtos em estoque</h2>
-                <p className="text-sm text-muted-foreground">{rows.size} registros no recorte atual</p>
+                <h2 className="text-2xl font-semibold leading-none tracking-tight">{semi ? 'Semiacabados em estoque' : 'Produtos em estoque'}</h2>
+                <p className="text-sm text-muted-foreground">
+                  {count} {count === 1 ? 'registro' : 'registros'} no recorte atual
+                </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {searchBox}
                 <Button variant="outline" aria-expanded={expanded} onClick={() => open(!expanded)}>
                   <Filter />
-                  Filtros{depot ? ' · Dep. ' + depot : source ? ' •' : ''}
+                  Filtros{depot ? ' · Dep. ' + depot : source || productClass ? ' •' : ''}
                 </Button>
                 {data.manage && (
                   <Button
                     variant="outline"
-                    disabled={!rows.size}
+                    disabled={!printable.length}
+                    title="Imprimir etiquetas dos lotes disponíveis"
                     onClick={() =>
                       go(
                         'Imprimir',
                         '',
                         '',
-                        [...rows.values()].flat().map((l) => l.code),
+                        printable.map(l => l.code),
                       )
                     }
                   >
@@ -714,6 +700,17 @@ export function Inventory({
                   <option value="local">Local</option>
                   <option value="bling">Bling</option>
                 </select>
+                {!semi && <select
+                  className={field + ' sm:w-auto'}
+                  aria-label="Classificação do produto"
+                  value={classification}
+                  onChange={e => { setClassification(e.target.value); setPage(1); }}
+                >
+                  <option value="">Todas as classificações</option>
+                  <option value="automatic">Produto automático</option>
+                  <option value="manual">Produto marcado manualmente</option>
+                  <option value="finished">Acabado cadastrado</option>
+                </select>}
               </div>
             )}
             <div className="overflow-auto">
@@ -731,7 +728,7 @@ export function Inventory({
                           {c}
                         </TableHead>
                       ))}
-                    <TableHead>Qtd.</TableHead>
+                    <TableHead className="whitespace-nowrap">Qtd. física</TableHead>
                     {columns
                       .slice(4)
                       .filter(show)
@@ -744,79 +741,87 @@ export function Inventory({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visible.map((items) => {
-                    const l = items[0],
-                      total = cost(items),
-                      multi = items.length > 1;
-                    const url = '/estoque/lotes?sku=' + encodeURIComponent(l.sku) + '&deposito=' + l.deposit;
+                  {rows.slice(start, start + size).map(row => {
+                    const { sku, lots: items, physical, virtual, difference, cents } = row;
+                    const multi = items.length > 1;
+                    const compact = group && multi;
+                    const url = '/estoque/lotes?sku=' + encodeURIComponent(sku) + '&deposito=' + row.deposit;
                     return (
-                      <TableRow key={l.code}>
+                      <TableRow key={sku}>
                         <TableCell>
-                          <ProductThumbnail size={96} />
+                          <ProductThumbnail size={48} />
                         </TableCell>
                         <TableCell className="min-w-52 max-w-sm">
-                          <div className="font-semibold">{products.get(l.sku)?.name ?? l.sku}</div>
-                          <div className="text-xs text-muted-foreground mt-1">
-                            {multi
-                              ? items.length + ' lotes'
-                              : 'Adicionado em ' + new Date(l.created).toLocaleDateString('pt-BR')}
-                          </div>
-                          <span className="inline-block mt-2 rounded-md bg-primary text-primary-foreground px-2 py-0.5 text-xs font-semibold">
-                            Acabado
+                          <div className="font-semibold">{row.name}</div>
+                          {row.transit && <p className="text-xs text-amber-700">Em trânsito · picking bloqueado</p>}
+                          <span className="inline-block mt-2 rounded-md bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground">
+                            {row.category === 'semi' ? 'Semiacabado' : row.category === 'finished' ? 'Acabado' : 'Produto'}
                           </span>
                         </TableCell>
-                        <TableCell className="font-mono text-xs">{l.sku}</TableCell>
-                        {show('SN') && <TableCell>{multi ? 'Vários' : l.serial || '—'}</TableCell>}
+                        <TableCell className="font-mono text-xs">{sku}</TableCell>
+                        {show('SN') && <TableCell>{compact ? 'Vários' : items.map(l => l.serial).filter(Boolean).join(', ') || '—'}</TableCell>}
                         {show('Depósito') && (
                           <TableCell className="whitespace-nowrap">
-                            Dep. {l.deposit}
-                            <small className="block text-muted-foreground">{l.account}</small>
+                            {row.warehouse}
+                            {row.owner === 'bling' && row.account && <small className="block text-muted-foreground">{row.account}</small>}
                           </TableCell>
                         )}
-                        {show('Tipo') && <TableCell>{l.owner === 'local' ? 'Local' : 'Bling'}</TableCell>}
+                        {show('Tipo') && <TableCell>{row.owner === 'local' ? 'Local' : 'Bling'}</TableCell>}
                         {show('Lote') && (
-                          <TableCell>
-                            {multi ? (
-                              <Link className="text-primary" href={url}>
-                                {items.length} lotes
-                              </Link>
-                            ) : (
-                              details(l)
-                            )}
+                          <TableCell className="whitespace-nowrap">
+                            {!items.length ? <span className="text-muted-foreground">Sem lote</span> : compact ? (
+                              <Link className="text-primary" href={url}>{items.length} lotes · {units(row.tracked)} un.</Link>
+                            ) : items.map(l => (
+                              <div key={l.code} className="flex items-center gap-2">
+                                {details(l)}
+                                <small className="text-muted-foreground">{units(l.remaining)} un.</small>
+                                {multi && print(l)}
+                              </div>
+                            ))}
                           </TableCell>
                         )}
-                        <TableCell className="font-semibold">{sum(items)}</TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          <strong>{physical == null ? 'Não informado' : units(physical)}</strong>
+                          {row.owner === 'bling' && (
+                            <small className="block text-muted-foreground">Virtual {virtual == null ? '—' : units(virtual)}</small>
+                          )}
+                          {difference != null && difference !== 0 && (
+                            <small className="block text-amber-700">Diferença {difference > 0 ? '+' : ''}{units(difference)} un.</small>
+                          )}
+                        </TableCell>
                         {data.admin && show('Custo Unit.') && (
                           <TableCell className="whitespace-nowrap">
-                            {total == null ? '—' : money(total / sum(items))}
+                            {cents != null && physical ? money(cents / 100 / physical) : '—'}
+                            {cents != null && !items.length && <small className="block text-muted-foreground">Cadastro Bling</small>}
+                            {cents != null && multi && <small className="block text-muted-foreground">Média dos lotes</small>}
                           </TableCell>
                         )}
                         {data.admin && show('Custo Total') && (
                           <TableCell className="whitespace-nowrap">
-                            {total == null ? 'Sem custo informado' : money(total)}
+                            {cents == null ? '—' : money(cents / 100)}
                           </TableCell>
                         )}
                         <TableCell>
                           <div className="flex">
-                            {!multi && print(l)}
-                            <Menu>
-                              <Trigger asChild>
-                                <Button size="icon" variant="ghost" aria-label={'Ações de ' + l.sku}>
-                                  <Ellipsis />
-                                </Button>
-                              </Trigger>
-                              <Content align="end">
-                                <Item asChild>
-                                  <Link href={url}>Ver lotes</Link>
-                                </Item>
-                                {data.admin && (
-                                  <Item asChild>
-                                    <Link href={'/produtos/sku~' + encodeURIComponent(l.sku)}>Editar produto</Link>
-                                  </Item>
-                                )}
-                                {data.manage && <Item onSelect={() => go('Histórico', l.sku)}>Histórico</Item>}
-                              </Content>
-                            </Menu>
+                            {items.length === 1 && print(items[0])}
+                            {(items.length > 0 || data.admin || data.manage) && (
+                              <Menu>
+                                <Trigger asChild>
+                                  <Button size="icon" variant="ghost" aria-label={'Ações de ' + sku}>
+                                    <Ellipsis />
+                                  </Button>
+                                </Trigger>
+                                <Content align="end">
+                                  {items.length > 0 && <Item asChild><Link href={url}>Ver lotes</Link></Item>}
+                                  {data.admin && (
+                                    <Item asChild>
+                                      <Link href={'/produtos/sku~' + encodeURIComponent(sku)}>Editar produto</Link>
+                                    </Item>
+                                  )}
+                                  {data.manage && <Item onSelect={() => go('Histórico', sku)}>Histórico</Item>}
+                                </Content>
+                              </Menu>
+                            )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -858,7 +863,7 @@ export function Inventory({
                   {p.owner === 'bling' && (
                     <div>
                       Físico {b?.physical ?? '—'} · Virtual {b?.virtual ?? '—'} {b && date(b.asOf)}
-                      {b?.physical != null && p.kind === 'final' && b.physical !== qty && (
+                      {b?.physical != null && p.kind === 'final' && qty > 0 && b.physical !== qty && (
                         <p>Diferença de {b.physical - qty} un.</p>
                       )}
                     </div>

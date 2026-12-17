@@ -127,7 +127,7 @@ export function SheetsTab({ data, isAdmin }: { data: EngineeringSnapshot; isAdmi
   const issue = editing && (materialError(editing.value) ||
     (hasMaterials && editing.value.lossPercent == null ? 'Informe a perda prevista. Use zero quando não houver perda.' : null) ||
     (hasMaterials && catalog && !catalog.products.some(p => p.sku === editing.value.sku.trim())
-      ? 'Selecione um produto acabado válido para vincular insumos.' : null) ||
+      ? 'Selecione um produto ou semiacabado válido para vincular materiais.' : null) ||
     (![editing.value.code, editing.value.sku, editing.value.name].every(v => v.trim()) ? 'Preencha código, SKU e nome do produto.' :
       !steps.length ? 'Adicione ao menos uma operação ao roteiro.' : null));
   const save = async () => {
@@ -156,7 +156,7 @@ export function SheetsTab({ data, isAdmin }: { data: EngineeringSnapshot; isAdmi
         </div>
       </div>
       <Table>
-        <TableHeader><TableRow><TableHead>Código</TableHead><TableHead>SKU</TableHead><TableHead>Produto</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Operações</TableHead><TableHead className="text-right">Componentes</TableHead><TableHead className="text-right">Insumos</TableHead><TableHead /></TableRow></TableHeader>
+        <TableHeader><TableRow><TableHead>Código</TableHead><TableHead>SKU</TableHead><TableHead>Produto</TableHead><TableHead>Status</TableHead><TableHead className="text-right">Operações</TableHead><TableHead className="text-right">Componentes</TableHead><TableHead className="text-right">Materiais</TableHead><TableHead /></TableRow></TableHeader>
         <TableBody>
           {filtered.slice(0, 200).map(s => (
             <TableRow key={s.id}>

@@ -181,6 +181,8 @@ export function resolveLine(o: SaleOrder, i: SaleOrder['itens'][number], index: 
   if (!Number.isSafeInteger(i.quantidade) || i.quantidade < 1) return fail('Quantidade inválida.');
   if (index.tags.supplies.has(sku) || (i.produto?.id && index.tags.byId(Number(i.produto.id))?.value === 'supply'))
     return fail('Item marcado como insumo. Revise a classificação em Produtos.');
+  if (index.tags.semiBySku.has(sku) || (i.produto?.id && index.tags.byId(Number(i.produto.id))?.value === 'semi'))
+    return fail('Semiacabado reservado para produção. Picking de venda indisponível.');
   const exact = index.products.get(sku);
   // Pedidos antigos sem ID de linha só admitem um SKU próprio e inequívoco.
   if (
@@ -209,7 +211,7 @@ export function resolveLine(o: SaleOrder, i: SaleOrder['itens'][number], index: 
   const needs: Needed[] = [];
   for (const part of parts) {
     const p = index.products.get(part.sku);
-    if (!p || p.transit) return fail('Cadastro indisponível ou em transferência.', !!binding);
+    if (!p || p.transit || p.semiAccount) return fail('Cadastro indisponível ou em transferência.', !!binding);
     if (p.kind === 'virtual' && !exact) return fail('Selecione os componentes físicos do kit.', true);
     const kit = p.kind === 'virtual' || parts.length > 1 || part.quantity !== 1;
     if (!kit && binding && conflictingSize(base.name, p.name))
@@ -226,6 +228,7 @@ export function resolveLine(o: SaleOrder, i: SaleOrder['itens'][number], index: 
       if (
         !target ||
         target.kind !== 'final' ||
+        target.semiAccount ||
         target.transit ||
         !Number.isSafeInteger(quantity) ||
         quantity < 1

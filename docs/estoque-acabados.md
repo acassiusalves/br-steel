@@ -8,17 +8,39 @@ Em **Estoque → Produtos acabados → Cadastro**, confirme o SKU exato de um pr
 
 A tela requer acesso web a Estoque. Receber uma OP exige perfil de gestão ou operador com acesso à produção. O picking exige ainda acesso a Vendas. O administrador configura vínculos, abertura, entradas externas, confirmações, transferências, inventário, estorno e devolução. Somente o administrador vê custos. A rotina não cria produtos no ERP nem abre OPs.
 
+## Consultar a grade de estoque
+
+A aba **Estoque** abre em todos os depósitos. Ela reúne o controle local e o espelho do Bling por SKU, inclusive quando ainda não há lote. O controle local soma apenas lotes ativos. Para o controle Bling, a quantidade física vem do depósito configurado. Nos itens sem cadastro operacional, a grade usa o total do catálogo ou a leitura do depósito selecionado, quando disponível. Um valor ausente permanece sem informação. O saldo virtual aparece separadamente.
+
+Para os itens sem cadastro operacional, a consulta busca os depósitos em grupos de até 50 produtos e reaproveita a leitura da mesma conta e catálogo por até cinco minutos. Se a leitura falhar, a grade avisa que o filtro pode omitir itens. O saldo geral continua disponível em **Todos os depósitos** quando informado.
+
+Um lote do Bling detalha o saldo. A grade mostra a diferença entre o físico e os lotes ativos, sem somá-los. A impressão por lote exige lote disponível. Quando todos os lotes cobrem o saldo e têm custo, a grade usa seus custos. Para saldos do Bling sem lote, o custo do cadastro é uma referência identificada na tela.
+
+Os filtros de origem, depósito, classificação e busca atuam sobre a grade e os indicadores. **Produto automático** inclui os itens elegíveis do Bling, mesmo fora da linha oficial de fabricação. **Produto marcado manualmente** mostra as escolhas explícitas em Produtos. **Acabado cadastrado** lista os produtos com controle operacional configurado. Insumos, pais de variações e kits virtuais cadastrados ficam fora dos totais de acabados. A capacidade dos kits permanece na seção de saldos por produto.
+
+## Semiacabados
+
+Em **Produtos**, selecione um item simples ativo com SKU único, clique em **Classificar** e escolha **Semiacabado**. A aba **Estoque → Semiacabados** mostra o saldo inclusive sem lote. A peça fica fora dos totais de acabados, de Insumos e do picking de vendas, inclusive como destino de uma associação ou componente de kit.
+
+Na Engenharia, a peça pode ter ficha própria e ser material de outra ficha. A estrutura de componentes continua gerando as OPs de corte. Para reservar e consumir a peça, adicione-a em **Materiais da ficha**. Se já estiver na estrutura, a quantidade total por base deve coincidir. A classificação preserva as fichas e OPs existentes.
+
+Quando a OP de corte gera partes, a OP-mãe apenas agrupa essas partes e conclui automaticamente ao terminar a última. A previsão, a reserva e os custos do corte consideram as partes. A OP semanal reserva e consome os materiais da montagem. Uma OP de corte sem partes continua exigindo os materiais da própria ficha. Ordens antigas com reservas ou consumo registrado mantêm a conferência desses materiais.
+
+Para usar lotes, configure a origem e o depósito no cadastro do item antes de concluir a OP. Uma OP de corte vinculada à montagem pode gerar um lote com a quantidade líquida, com impressão em Etiquetas. A baixa por OP consome os lotes ativos mais antigos primeiro, em unidades inteiras. Com controle Bling, a reserva respeita o saldo do depósito e os lotes disponíveis. O consumo permanece pendente de conciliação com o espelho. A baixa da OP não envia movimentações ao Bling.
+
 ## Separar produtos e insumos
 
-Em **Produtos**, use o filtro **Classificação** junto da situação e da busca. Os acabados e kits já cadastrados são produtos. Os demais itens começam sem classificação. Para mudar uma classificação, um administrador com acesso a Produtos e Estoque seleciona as linhas, abre **Classificar**, revisa os códigos e confirma. **Sem classificação** desfaz uma marcação. O histórico registra as alterações.
+Todo item ativo elegível do Bling é produto por padrão. Um cadastro local de insumo com o mesmo SKU ou uma marcação de insumo no BR Steel o separa dos acabados. A consulta não grava eventos, lotes ou vínculos para picking. Um código ausente, ambíguo ou com identidade divergente exige revisão. Uma falha na leitura dos cadastros suspende a classificação automática.
 
-Em **Comparar com insumos**, confira as sugestões por código único do cadastro local. Para aproveitar a tag do Bling, filtre os itens no ERP e cole a coluna de SKUs, um por linha. A lista substitui as sugestões e aceita somente itens sem classificação. Revise os nomes, marque até 500 por vez e confirme. A classificação usa conta, ID do Bling e SKU. Códigos ausentes ou ambíguos e cadastros de acabados exigem revisão. Um insumo não pode ser cadastrado como acabado ou separado pelo picking enquanto estiver marcado.
+Para corrigir um item, o administrador com acesso a Produtos e Estoque seleciona as linhas em **Produtos → Classificar**. **Produto**, **Semiacabado** e **Insumo** gravam uma escolha manual no BR Steel, com histórico. **Usar regra automática** remove a marcação, inclusive as tags importadas daquele item. A regra volta a considerar o cadastro local de insumos e a situação do item no catálogo. A correção não move saldos nem edita o Bling. O sistema protege os produtos operacionais já cadastrados e impede remover um insumo com reservas ou consumo pendente em OP.
 
-Em **Estoque → Visão geral**, filtre os saldos do Bling por classificação, disponibilidade e depósito quando disponível. A marcação local não altera tags no ERP.
+Em **Comparar com insumos**, confira as sugestões por código único do cadastro local. Para aproveitar a tag do Bling, filtre os itens no ERP e cole a coluna de SKUs, um por linha. A lista substitui as sugestões e inclui itens ativos em modo automático. Confira os nomes, marque até 500 por vez e confirme. A classificação usa conta, ID do Bling e SKU. A classificação automática não impede importar novas tags depois.
+
+Em **Estoque → Visão geral**, filtre os saldos do Bling por classificação, disponibilidade e depósito quando disponível.
 
 ### Estoque de insumos
 
-Em **Insumos → Estoque de Insumo**, o administrador pode usar **Incluir do Bling** para marcar um item ativo sem classificação. A lista mostra os insumos classificados no BR Steel. Itens novos aparecem com o saldo do Bling. Se o SKU já tiver uma ficha local, a origem anterior permanece até a confirmação em **Controle**.
+Em **Insumos → Estoque de Insumo**, o administrador pode usar **Incluir do Bling** para marcar um item ativo em modo automático. A lista mostra os insumos classificados no BR Steel. Itens novos aparecem com o saldo do Bling. Se o SKU já tiver uma ficha local, a origem anterior permanece até a confirmação em **Controle**.
 
 Para classificar em lote, filtre os produtos ativos pela tag **INSUMO** ou **Insumos a laser** no Bling e exporte os dados para planilha no formato padrão. Em **Insumos → Estoque de Insumo → Importar tags**, abra o CSV, XLS ou XLSX (primeira aba, até 15 MB e 20 mil registros). Confira a seleção e confirme até 500 por vez. Reabra o mesmo arquivo para continuar. A prévia separa novas inclusões, atualizações de tags, itens que já têm as tags do arquivo e pendências.
 
@@ -26,7 +48,7 @@ Na grade, **Todas as tags** inclui os itens sem tag. Selecione **INSUMO**, **Ins
 
 A leitura acontece no navegador. A seleção usa o nome exato da tag em **Grupo de Tags/Tags**, inclusive quando o valor vem como `Grupo:INSUMO` ou `Laser:Insumos a laser` entre outras tags separadas por `|`. A prévia compara **Código** e **ID** quando presente, ignora as colunas de saldos e não altera classificações anteriores. Revise itens ambíguos, IDs divergentes e códigos ausentes. Um SKU com dois cadastros vigentes permanece bloqueado. Excluídos históricos não substituem os ativos.
 
-Os pais de variações aparecem separados dos indicadores. Só as variações classificadas individualmente entram na grade. Para trazer novas tags, repita a importação. Para desfazer uma marcação, use **Produtos → Classificar → Sem classificação**.
+Os pais de variações aparecem separados dos indicadores. Só as variações classificadas individualmente entram na grade. Para trazer novas tags, repita a importação. Para desfazer uma marcação, use **Produtos → Classificar → Usar regra automática**.
 
 - **Bling** mostra físico e virtual, com a data da leitura. Em **Controle**, escolha todos os depósitos ou fixe um deles. O filtro da grade é temporário. Indicadores usam o físico da seleção e respeitam os filtros. Um saldo ausente é exibido como indisponível.
 - **Local** usa somente entradas e saídas do BR Steel. Informe a unidade ao criar uma ficha. O saldo começa em zero ou retoma o saldo anterior da ficha. A troca de origem preserva o histórico e nunca soma saldos.
@@ -105,6 +127,10 @@ Exemplo para uma ficha de dez peças com perda de 20% e dez minutos produtivos. 
 Em **Produção → OPs → Custos**, o administrador consulta as OPs concluídas no quadro. O painel começa no mês corrente até hoje. A data usada é a última movimentação para Concluído em horário de São Paulo, com os dois dias do filtro incluídos. Ordens sem esse registro, em andamento ou encerradas por motivo ficam de fora. Cada OP entra uma vez, inclusive se foi recebida em partes ou se teve perda total. OPs de corte e de componentes aparecem com seus próprios lançamentos.
 
 Filtre pelo nome, SKU ou número exato da OP. Os cartões e as diferenças financeiras usam somente ordens com custo previsto e real completos. A contagem mostra quantas podem ser comparadas. **OP** mostra também os valores individuais disponíveis das demais. Selecione **Produto**, **Dia** ou **Mês** e clique em uma linha para abrir a lista de ordens. Clique em uma OP ou em um destaque para ver o cálculo e os lotes vinculados.
+
+Quando uma OP consome um semiacabado produzido por outra OP comparável dos filtros atuais, o consolidado conta essa parcela apenas na OP consumidora. A baixa identifica o lote de origem. O previsto é rateado pela fração consumida da produção boa da OP de origem. O real usa os centavos registrados na baixa de cada lote. A parcela ainda em estoque continua na origem. A regra vale para os cartões, os gráficos e as linhas por produto, dia e mês, mesmo quando a produção e o consumo ocorreram em meses diferentes.
+
+A visão **OP** e os detalhes de cada ordem preservam os custos integrais. Se o filtro deixar apenas uma das duas ordens, ela também entra integralmente no consolidado. Sem vínculo de baixa com o lote, a coincidência de SKUs não gera desconto.
 
 **Evolução mensal** compara o previsto e o real por mês de conclusão, do mais antigo ao mais recente. Selecione um SKU no gráfico para acompanhar somente aquele produto. **Custo por produto** mantém a comparação de todos os produtos dos filtros do painel em ordem decrescente de custo real. Os percentuais mostram o desvio em relação ao previsto. Só aparecem meses e produtos com pelo menos uma OP comparável. Para abrir o painel com filtros iniciais, use os parâmetros `from` e `to` no formato `AAAA-MM-DD` e `produto` com o nome ou SKU.
 
