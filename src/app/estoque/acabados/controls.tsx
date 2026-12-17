@@ -53,14 +53,14 @@ export const val = (f: FormData, k: string) => String(f.get(k) ?? '').trim();
 export function ProductPicker({ data, sku, select }: Pick<Props, 'data' | 'sku' | 'select'>) {
   return (
     <label className="grid gap-1.5 text-sm font-medium">
-      Produto acabado
+      Produto ou semiacabado
       <select className={field} value={sku} required onChange={(e) => select(e.target.value)}>
         <option value="">Selecione o SKU</option>
         {data.products
           .filter((p) => p.kind === 'final')
           .map((p) => (
             <option key={p.sku} value={p.sku}>
-              {p.sku} · {p.name} · {p.owner === 'local' ? 'Local' : 'Bling'} · Dep. {p.deposit}
+              {p.sku} · {p.name}{p.semiAccount && ' · Semiacabado'} · {p.owner === 'local' ? 'Local' : 'Bling'} · Dep. {p.deposit}
             </option>
           ))}
       </select>

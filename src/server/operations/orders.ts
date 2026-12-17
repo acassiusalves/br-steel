@@ -294,7 +294,7 @@ export async function listOrders(ctx: AccessContext, params: URLSearchParams): P
   if (permissions.canPlan) {
     const open = permissions.canCreateOP ? (await finished.orders()).filter((o) => o.open) : [];
     for (const p of state.products)
-      if (!p.transit && p.kind === 'final')
+      if (!p.transit && !p.semiAccount && p.kind === 'final')
         availability[p.sku] = {
           open: open.filter((o) => o.sku === p.sku).reduce((n, o) => n + o.quantity, 0),
           deposit: p.deposit,
@@ -323,7 +323,7 @@ export async function listOrders(ctx: AccessContext, params: URLSearchParams): P
     suggestionsUnavailable,
     products: permissions.manage
       ? state.products
-          .filter((p) => !p.transit && p.kind === 'final')
+          .filter((p) => !p.transit && !p.semiAccount && p.kind === 'final')
           .map(({ sku, name, kind, owner, deposit }) => ({ sku, name, kind, owner, deposit }))
       : [],
     rows: orders

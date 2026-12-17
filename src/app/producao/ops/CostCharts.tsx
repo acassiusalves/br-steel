@@ -71,6 +71,9 @@ function ProductChart({ products }: { products: CostGroup[] }) {
         </span>
         <span className={'font-medium ' + tone(p.delta)}>{variation(p)}</span>
       </div>
+      {p.internalActual > 0 && <span className="col-span-2 text-left text-xs text-muted-foreground">
+        {money(p.internalActual)} já incluídos em outras OPs
+      </span>}
       <div className="h-2 rounded-sm bg-muted"><div className="h-full rounded-sm bg-muted-foreground" style={{ width: (p.planned / max * 100) + '%' }} /></div>
       <span><span className="sr-only">Previsto </span>{money(p.planned)}</span>
       <div className="h-2 rounded-sm bg-muted"><div className="h-full rounded-sm bg-primary" style={{ width: (p.actual / max * 100) + '%' }} /></div>

@@ -1,6 +1,6 @@
 import type { Movement } from './model';
 
-export const classNames = { product: 'Produto', supply: 'Insumo', unknown: 'Sem classificação' } as const;
+export const classNames = { product: 'Produto', semi: 'Semiacabado', supply: 'Insumo', unknown: 'Sem classificação' } as const;
 export type ItemClass = keyof typeof classNames;
 export const supplyTags = ['INSUMO', 'Insumos a laser'] as const;
 export type SupplyTag = typeof supplyTags[number];
@@ -20,7 +20,11 @@ export function classifications(events: Movement[], account: string) {
   }
   const supplies = new Set<string>();
   for (const item of known.values()) if (item.value === 'supply') supplies.add(item.sku);
+  const semiItems = [...known].flatMap(([id, item]) =>
+    item.value === 'semi' ? [{ id, sku: item.sku }] : []);
+  const semiBySku = new Map(semiItems.map(i => [i.sku, i.id]));
   return {
+    semiItems, semiBySku,
     supplies,
     supplyItems: [...known].flatMap(([id, item]) => item.value === 'supply' ? [{ id, sku: item.sku, tags: item.tags ?? [] }] : []),
     byId: (id: number) => known.get(id),

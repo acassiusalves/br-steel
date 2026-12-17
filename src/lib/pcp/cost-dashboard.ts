@@ -1,7 +1,8 @@
-import type { MaterialCost } from './material-cost';
+import { proportionalCents, type MaterialCost } from './material-cost';
 import type { TimeCost } from './time-cost';
 
 export type CostOrder = {
+  consumedLots?: { lot: string; sku: string; quantity: number; lineCents: number }[];
   number: number; sku: string; name: string; day: string; lots: string[]; settled: boolean; cost: MaterialCost;
 };
 export type Grouping = 'product' | 'order' | 'day' | 'month';
@@ -30,18 +31,60 @@ export function comparable({ cost }: CostOrder) {
   return cost.plan?.totalCents != null && cost.totalCents != null && !!cost.time?.complete;
 }
 
-export function totals(rows: CostOrder[]) {
-  let planned = 0, actual = 0, count = 0;
+// Calcule antes de agrupar. Uma OP pode consumir lotes de outro produto, dia ou mês.
+// Um filtro que retire uma das OPs também retira a dedução correspondente.
+function internalConsumption(rows: CostOrder[]) {
+  const producers = new Map<string, CostOrder>();
+  const deductions = new Map<CostOrder, { units: number; cents: number }>();
+  for (const row of rows) {
+    if (comparable(row) && Number.isSafeInteger(row.cost.good) && row.cost.good > 0)
+      for (const lot of row.lots) producers.set(lot, row);
+  }
+  for (const row of rows) {
+    if (!comparable(row) || !row.settled) continue;
+    for (const part of row.consumedLots ?? []) {
+      const source = producers.get(part.lot);
+      if (!source || source === row || source.sku !== part.sku) continue;
+      if (!Number.isSafeInteger(part.quantity) || part.quantity <= 0 ||
+          !Number.isSafeInteger(part.lineCents) || part.lineCents < 0) continue;
+      const used = deductions.get(source) ?? { units: 0, cents: 0 };
+      used.units += part.quantity;
+      used.cents += part.lineCents;
+      deductions.set(source, used);
+    }
+  }
+  return deductions;
+}
+
+function summarize(rows: CostOrder[], deductions: ReturnType<typeof internalConsumption>) {
+  let planned = 0, actual = 0, count = 0, internalPlanned = 0, internalActual = 0;
   for (const row of rows) {
     if (!comparable(row)) continue;
-    planned += row.cost.plan!.totalCents!;
-    actual += row.cost.totalCents!;
+    const plan = row.cost.plan!.totalCents!;
+    const real = row.cost.totalCents!;
+    planned += plan;
+    actual += real;
     count++;
+    const used = deductions.get(row);
+    if (used) {
+      // O previsto é rateado uma vez pela produção boa. O real já foi rateado
+      // em centavos na baixa FIFO, inclusive para lotes com custo fracionado.
+      internalPlanned += proportionalCents(plan, Math.min(used.units, row.cost.good), row.cost.good);
+      internalActual += Math.min(used.cents, real);
+    }
   }
-  return { planned, actual, count, delta: actual - planned, percent: planned ? (actual - planned) / planned * 100 : null };
+  planned -= internalPlanned;
+  actual -= internalActual;
+  return { planned, actual, count, internalPlanned, internalActual,
+    delta: actual - planned, percent: planned ? (actual - planned) / planned * 100 : null };
+}
+
+export function totals(rows: CostOrder[]) {
+  return summarize(rows, internalConsumption(rows));
 }
 
 export function groupCosts(rows: CostOrder[], mode: Grouping) {
+  const deductions = internalConsumption(mode === 'order' ? [] : rows);
   const groups = new Map<string, CostOrder[]>();
   for (const row of rows) {
     const key = mode === 'product' ? row.sku : mode === 'order' ? String(row.number)
@@ -49,7 +92,7 @@ export function groupCosts(rows: CostOrder[], mode: Grouping) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(row);
   }
-  const result = [...groups].map(([key, orders]) => ({ key, orders, ...totals(orders) }));
+  const result = [...groups].map(([key, orders]) => ({ key, orders, ...summarize(orders, deductions) }));
   if (mode === 'day' || mode === 'month') return result.sort((a, b) => b.key.localeCompare(a.key));
   return result.sort((a, b) => Number(!!b.count) - Number(!!a.count) || Math.abs(b.delta) - Math.abs(a.delta));
 }

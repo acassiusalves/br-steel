@@ -891,6 +891,7 @@ const chips=React.useMemo(()=>[[ALL,"Todos"],["bling","Ativos"],["local","Estoqu
             onChange={(e) => {setCategory(e.target.value); select(new Set()); setTagNotice("");}}>
             <option value="">Todos os itens</option>
             <option value="product">Produtos</option>
+            <option value="semi">Semiacabados</option>
             <option value="supply">Insumos</option>
             <option value="unknown">Sem classificação</option>
           </select>

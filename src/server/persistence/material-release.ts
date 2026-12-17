@@ -3,6 +3,10 @@ import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError } from '@/server/operations/common';
 import type { MaterialEvent, MaterialState } from '@/lib/pcp/material-release';
+import { finished, finishedWriteLock } from './finished';
+import { classifications } from '@/lib/finished/classification';
+import { account } from '@/server/integrations/finished-bling';
+import { consumeSemiLots } from './semi-lots';
 import { postgresOnlyRepository } from './source';
 import { withOperationalWrite } from './postgres-write';
 import { recordWriteAudit, type WriteActor } from './write-audit';
@@ -47,11 +51,17 @@ export const allocations = postgresOnlyRepository((pool: Pool) => ({
       const order = (await client.query('select material_state, status, number from brsteel_pcp.production_orders where id=$1 for update', [id])).rows[0];
       if (!order || (order.material_state?.revision ?? null) !== revision)
         conflict('A OP foi atualizada. Confira os valores antes de continuar.');
+      const previousCount = order.material_state?.events.length ?? 0;
       const state = change(order.material_state, order.status, Number(order.number));
+      for (const event of state.events.slice(previousCount)) {
+        const line = state.lines.find(l => l.sku === event.sku);
+        if (event.action === 'consume' && line?.deposit != null && !line.supplyId)
+          await consumeSemiLots(client, line, event, Number(order.number), actor);
+      }
       await save(client, id, state);
       await recordWriteAudit(client, { operation: 'pcp.materials', actor, target: { collection: 'pcp.orders', id } });
       return state;
-    });
+    }, { serializeOn: finishedWriteLock });
   },
 }));
 
@@ -80,6 +90,8 @@ export async function checkMaterials(db: PoolClient, id: string, action: 'start'
 export async function withSupplyGuard<T>(target: { sku?: string; id?: string; withdrawal?: number }, run: () => Promise<T>) {
   if (!process.env.BRSTEEL_OPERATIONAL_DATABASE_URL) return run();
   return allocations.exclusive(async () => {
+    if (target.sku && classifications(await finished.classificationEvents(), account()).semiBySku.has(target.sku))
+      conflict('Semiacabado com estoque próprio. Revise a classificação em Produtos.');
     const states = await allocations.active();
     let held = 0;
     for (const state of states) {

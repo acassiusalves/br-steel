@@ -97,6 +97,16 @@ function DashboardResults({ rows, mode, group, excess, setExcess }: {
       <Card className="p-4"><p className="text-sm">OPs com custos comparáveis</p>
         <p className="mt-2 text-2xl font-semibold">{stats.count} <span className="text-base font-normal text-muted-foreground">de {rows.length} {rows.length === 1 ? 'concluída' : 'concluídas'}</span></p></Card>
     </div>
+    {(stats.internalPlanned > 0 || stats.internalActual > 0) && (
+      <p className="rounded-md border bg-muted/40 px-4 py-3 text-sm">
+        <strong>Semiacabados já incluídos em outras OPs</strong>
+        <span className="mt-1 block text-muted-foreground">
+          O consolidado desconta {money(stats.internalPlanned)} do previsto e {money(stats.internalActual)} do real
+          nas OPs de origem. Os gráficos e a tabela agrupada mostram a parcela restante.
+          Selecione <strong>OP</strong> na tabela para ver os custos integrais.
+        </span>
+      </p>
+    )}
     {stats.count < rows.length && <p className="text-sm text-muted-foreground">
       Os totais e os gráficos comparam apenas OPs com os dois custos completos. Consulte a visão por OP para ver os valores disponíveis nas demais.
     </p>}
@@ -144,6 +154,9 @@ function DashboardResults({ rows, mode, group, excess, setExcess }: {
                 {label}<ChevronRight className={'h-4 w-4 ' + (expanded === entry.key ? 'rotate-90' : '')} />
               </button>
               {(single || mode === 'product') && <span className="block max-w-sm text-xs text-muted-foreground">{first.name}</span>}
+              {entry.internalActual > 0 && <span className="block text-xs text-muted-foreground">
+                {money(entry.internalActual)} já incluídos em outras OPs
+              </span>}
               {single && !comparable(first) && <span className="text-xs text-amber-700">{planned == null ? 'Previsão incompleta' : 'Real incompleto'}</span>}
               {expanded === entry.key && <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
                 {entry.orders.map(row => <button type="button" className="block text-left text-xs hover:underline" key={row.number}

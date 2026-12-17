@@ -13,7 +13,7 @@ export const command = z.discriminatedUnion('action', [
     items: z.array(z.object({
       id: digit, sku, tags: z.array(z.enum(supplyTags)).min(1).max(supplyTags.length).optional(),
     }).strict()).min(1).max(500),
-    value: z.enum(['product', 'supply', 'unknown']),
+    value: z.enum(['product', 'semi', 'supply', 'unknown']),
   }).strict(),
   z
     .object({
@@ -93,6 +93,7 @@ export const command = z.discriminatedUnion('action', [
 export type Command = z.infer<typeof command>;
 export type Product = Omit<Extract<Command, { action: 'configure' }>, 'action' | 'confirmed'> & {
   account: string;
+  semiAccount?: string;
   transit?: { owner: 'local' | 'bling'; deposit: number };
   parts?: { sku: string; quantity: number }[];
 };
@@ -136,7 +137,7 @@ export type Allocation = {
 };
 export type Movement = {
   id: string;
-  action: Command['action'] | 'order';
+  action: Command['action'] | 'order' | 'consume';
   classification?: import('./classification').Classification;
   saleRevision?: string;
   orderEvent?: import('./orders').OrderEvent;
@@ -171,6 +172,8 @@ export type Needed = {
 };
 export type Balance = { physical: number | null; virtual: number | null; asOf: string };
 export type CatalogItem = {
+  excludedFromInventory?: boolean;
+  savedClassification?: import('./classification').ItemClass;
   unit?: string;
   classification?: import('./classification').ItemClass;
   status?: string;
@@ -212,6 +215,7 @@ export type Overview = State & {
 };
 export const actionNames: Record<Movement['action'], string> = {
   classify: 'Classificação',
+  consume: 'Consumo em OP',
   order: 'Pedidos',
   startTransfer: 'Reserva de transferência',
   cancelTransfer: 'Cancelamento de transferência',
@@ -263,8 +267,10 @@ export function matchScan(code: string, products: Product[], lots: Lot[], needs:
     )
       return null;
     const sku = [...aliases][0];
-    return products.some((p) => p.sku === sku) ? { sku, lot: undefined } : null;
+    return products.some((p) => p.sku === sku && !p.semiAccount) ? { sku, lot: undefined } : null;
   }
   if (exact.length + matches.length !== 1) return null;
-  return { sku: exact[0]?.sku ?? matches[0].sku, lot: exact[0]?.code };
+  const sku = exact[0]?.sku ?? matches[0].sku;
+  if (products.some(p => p.sku === sku && p.semiAccount)) return null;
+  return { sku, lot: exact[0]?.code };
 }

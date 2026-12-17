@@ -30,7 +30,7 @@ export function ProductEditor({
         </Button>
         <div>
           <h1 className="ops-title">{initial ? 'Editar produto' : 'Novo produto'}</h1>
-          <p className="text-muted-foreground">Cadastro interno de produtos acabados</p>
+          <p className="text-muted-foreground">Controle de lotes de produtos acabados e semiacabados</p>
         </div>
       </header>
       <Card>

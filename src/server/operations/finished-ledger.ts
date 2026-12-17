@@ -74,7 +74,7 @@ function allocate(
     const p = productOf(state, scan.sku);
     check(!p.transit, 'Saldo reservado para transferência.');
     check(
-      p.kind === 'final' && (p.owner === 'local' || p.account === account),
+      p.kind === 'final' && !p.semiAccount && (p.owner === 'local' || p.account === account),
       'Fonte de estoque incompatível.',
     );
     let left = scan.quantity;
@@ -167,7 +167,7 @@ export function applyMovement(
       const codes = new Set(cmd.items.map((i) => i.sku));
       check(ids.size === cmd.items.length && codes.size === cmd.items.length, 'Há itens repetidos na seleção.');
       check(!state.products.some((p) => codes.has(p.sku) || (p.blingId && ids.has(p.blingId))),
-        'Um item já está cadastrado como acabado ou kit. Revise a seleção.');
+        'Um item já possui controle de estoque ou cadastro de kit. Revise a seleção.');
       // Reimportar uma tag acrescenta a marcação sem duplicar o item ou apagar outra tag.
       const previous = classifications(state.events, proof.account);
       const items = cmd.items.map(({ id, sku, tags }) => {
@@ -188,6 +188,12 @@ export function applyMovement(
         'Insumo não pode receber lote de produto acabado. Revise a classificação em Produtos.');
       const { sku, name, owner, deposit, blingId, gtin, group, kind } = cmd;
       const old = state.products.find((p) => p.sku === sku);
+      const semiId = tags.semiBySku.get(sku);
+      const semiAccount = semiId ? proof.account : undefined;
+      if (semiId || old?.semiAccount || (blingId && tags.byId(blingId)?.value === 'semi')) {
+        check(!!semiId && semiId === blingId && kind === 'final' && proof.item?.format === 'S' &&
+          (!old || old.semiAccount === semiAccount), 'Confira a conta, o SKU e o ID do semiacabado.');
+      }
       if (old)
         check(
           old.owner === owner &&
@@ -226,6 +232,7 @@ export function applyMovement(
         check(proof.parts?.length, 'Confira os vínculos de todos os componentes do kit.');
       if (old && !old.blingId && blingId) for (const l of forSku(sku)) l.blingId = blingId;
       const p: Product = {
+        semiAccount,
         parts: proof.parts,
         sku,
         name,
@@ -240,7 +247,7 @@ export function applyMovement(
       if (old) Object.assign(old, p);
       else state.products.push(p);
       event.sku = sku;
-      event.note = sku + ' • ' + owner + ' • depósito ' + deposit + ' • ' + kind;
+      event.note = sku + ' • ' + owner + ' • depósito ' + deposit + ' • ' + (semiAccount ? 'Semiacabado' : kind);
       break;
     }
     case 'receive': {

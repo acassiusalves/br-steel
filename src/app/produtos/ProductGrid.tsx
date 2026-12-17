@@ -160,7 +160,7 @@ export function ProductGrid({
                   </TableCell>
                   <TableCell>
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className={r?.classification === 'supply' ? 'rounded bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900' : 'text-xs text-muted-foreground'}>
+                      <span className={r?.classification === 'semi' ? 'rounded bg-primary/10 px-2 py-1 text-xs font-medium text-primary' : r?.classification === 'supply' ? 'rounded bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900' : 'text-xs text-muted-foreground'}>
                         {classNames[r?.classification ?? 'unknown']}
                       </span>
                       <button

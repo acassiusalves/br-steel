@@ -58,8 +58,10 @@ export default function EstoqueClient({ overview }: { overview: Overview }) {
   const locations = new Map<number, string>();
   for (const row of data.rows) for (const d of row.locations ?? []) locations.set(d.id, d.name);
   const catalog = new Map(overview.catalog.map((item) => [item.id, item]));
+  const virtualKits = new Set(overview.products.filter(p => p.kind === 'virtual').map(p => p.sku));
   const rows = data.rows.flatMap((r) => {
     const item = catalog.get(r.produto.id);
+    if (item?.format === 'V' || virtualKits.has(r.produto.codigo)) return [];
     const classification: ItemClass = item?.sku === r.produto.codigo ? item.classification ?? 'unknown' : 'unknown';
     if (category && classification !== category) return [];
     if (status && r.status && r.status !== status) return [];
@@ -97,7 +99,7 @@ export default function EstoqueClient({ overview }: { overview: Overview }) {
           <h2 className="text-2xl font-semibold tracking-tight">Saldos do Bling</h2>
           {!overview.ledger && <p role="alert">Classificações locais indisponíveis. Atualize o estoque antes de usar o filtro.</p>}
           <div className="flex flex-wrap gap-2" role="group" aria-label="Classificação">
-            {[['', 'Todos os itens'], ['product', 'Produtos'], ['supply', 'Insumos'], ['unknown', 'Sem classificação']].map(([value, title]) => (
+            {[['', 'Todos os itens'], ['product', 'Produtos'], ['semi', 'Semiacabados'], ['supply', 'Insumos'], ['unknown', 'Sem classificação']].map(([value, title]) => (
               <button type="button" key={value} aria-pressed={value === category}
                 onClick={() => changeCategory(value)}
                 className="rounded-md border px-3 py-2 text-sm font-medium aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground">

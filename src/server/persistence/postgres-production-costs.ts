@@ -22,7 +22,20 @@ export const productionCosts = postgresOnlyRepository((pool: Pool) => ({
         ${executedStepsSql} as steps,
         coalesce((select sum(quantity) from brsteel_pcp.production_order_losses where order_id=o.id),0) as losses,
         array(select l.code from brsteel_finished.lots l where l.sku=o.sku and l.body->>'op'=o.id::text
-          and l.body->>'status'<>'void' order by l.code) as lots
+          and l.body->>'status'<>'void' order by l.code) as lots,
+        -- A baixa de semiacabado guarda a requisição de estoque na OP consumidora.
+        -- A mesma requisição pode ter retirado peças de vários lotes.
+        array(
+          select jsonb_build_object('lot', piece->>'lot', 'sku', piece->>'sku',
+            'quantity', piece->'quantity', 'lineCents', piece->'lineCents')
+          from jsonb_array_elements(o.material_state->'events') ev
+          join brsteel_finished.events movement on movement.request =
+            case when ev->>'movement' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+              then (ev->>'movement')::uuid end
+          cross join lateral jsonb_array_elements(movement.body->'lines') piece
+          where ev->>'action'='consume' and movement.body->>'action'='consume'
+            and piece->>'sku'=ev->>'sku' and piece->>'lineCents' is not null
+        ) as consumed_lots
       from done d join brsteel_pcp.production_orders o on d.order_id=o.id
       left join brsteel_pcp.production_order_batches b on b.id=o.batch_id
       where o.status='concluido'
@@ -35,7 +48,7 @@ export const productionCosts = postgresOnlyRepository((pool: Pool) => ({
       const settled = row.material_state?.phase === 'settled';
       const cost = orderCost(settled ? row.material_state : null, good, losses, row.steps, row.recipe);
       return { number: Number(row.number), sku: row.sku, name: row.description || row.sku, day: row.day,
-        lots: row.lots, settled, cost };
+        lots: row.lots, consumedLots: row.consumed_lots, settled, cost };
     });
   },
 }));

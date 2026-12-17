@@ -219,7 +219,7 @@ async function writeMove(client: PoolClient, ctx: MoveContext, check: MoveCheck,
   await checkMaterials(client, orderId, target === DONE ? 'finish' : 'start', actor.userId, order);
   if (target === DONE) {
     await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
-    if (!order.parentId && order.kind === 'semanal') await receiveCompletedOrder(client, orderId, actor);
+    if ((!order.parentId && order.kind === 'semanal') || (order.parentId && order.kind === 'corte')) await receiveCompletedOrder(client, orderId, actor);
   } else {
     await client.query(`update brsteel_pcp.production_orders set status = 'produzindo', phase_id = $2, updated_at = now() where id = $1`, [orderId, target]);
   }
@@ -269,7 +269,7 @@ async function finishStepOf(client: PoolClient, actor: BoardActor, people: Peopl
   if (finishCompletesOrder(order, stepId)) {
     await checkMaterials(client, orderId, 'finish', actor.userId, order);
     await client.query(`update brsteel_pcp.production_orders set status = 'concluido', phase_id = null, updated_at = now() where id = $1`, [orderId]);
-    if (!order.parentId && order.kind === 'semanal') await receiveCompletedOrder(client, orderId, actor);
+    if ((!order.parentId && order.kind === 'semanal') || (order.parentId && order.kind === 'corte')) await receiveCompletedOrder(client, orderId, actor);
     await event(client, { orderId, kind: 'move', from: columnOf(order), to: DONE, workerId, userId: actor.userId, payload: { automatic: true } });
     await recordWriteAudit(client, { operation: 'pcp.moveOrder', actor, target: { collection: 'pcp.orders', id: orderId } });
     await concludeCorteMother(client, order.parentId, actor, workerId);

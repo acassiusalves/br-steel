@@ -13,6 +13,7 @@ export function inventoryItem(supply: SupplyRead): InventoryItem {
 export type StockRow = InventoryItem & {
   local?: SupplyRead;
   remote?: SupplyMirror;
+  lotDeposit?: number;
   source: 'local' | 'bling';
   virtual: number | null;
   location?: string;

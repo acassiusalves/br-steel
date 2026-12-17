@@ -1,5 +1,6 @@
 import 'server-only';
-import { classifications } from '@/lib/finished/classification';
+import { localSupplies } from './engineering-materials';
+import { classifications, type ItemClass } from '@/lib/finished/classification';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { AccessContext } from '@/server/access/types';
@@ -67,13 +68,16 @@ export async function overview(ctx: AccessContext, params: URLSearchParams): Pro
   const period = params.has('from') ? dateRangeSchema.parse(Object.fromEntries(params)) : null;
   if (period)
     check(Date.parse(period.to) - Date.parse(period.from) <= 366 * 86400000, 'Consulte até um ano por vez.');
-  const [state, items, ops, sheets, orders] = await Promise.all([
+  const includeLocalSupplies = catalogOnly || params.get('view') === 'inventory';
+  const [state, items, ops, sheets, orders, supplies] = await Promise.all([
     finished.load(!catalogOnly && manage).catch(() => null),
     readFinishedCatalog(admin).catch(() => null),
     page('/producao/ops') ? finished.orders().catch(() => null) : [],
     page('/producao/engenharia') ? finished.sheets().catch(() => null) : [],
     page('/vendas') && period ? salesReadRepository.readOrdersForPeriod(period).catch(() => null) : [],
+    includeLocalSupplies ? localSupplies().catch(() => null) : [],
   ]);
+  if (!supplies) warnings.push('Não foi possível conferir os insumos locais. A classificação automática está suspensa.');
   if (!state) warnings.push('Lotes indisponíveis. Confira a conexão e a migração operacional.');
   if (!items) warnings.push('Catálogo do Bling indisponível.');
   if (!ops || !sheets) warnings.push('Dados do PCP indisponíveis.');
@@ -95,11 +99,27 @@ export async function overview(ctx: AccessContext, params: URLSearchParams): Pro
     ...(!manage || catalogOnly ? { document: '', proof: undefined, serial: undefined } : {}),
   }));
   const tags = classifications(state?.events ?? [], account());
-  const registered = new Map(state?.products.map((p) => [p.sku, p]));
-  const catalog = (items?.catalog ?? []).map((item) => {
+  const supplyCodes = new Set(supplies?.map(s => s.codigo?.trim()).filter(Boolean));
+  const registered = new Map(state?.products.map(p => [p.sku, p]));
+  const linked = new Map(state?.products.filter(p => p.blingId).map(p => [p.blingId, p.sku]));
+  const catalog = (items?.catalog ?? []).map(item => {
     const p = registered.get(item.sku);
-    const final = p && (!p.blingId || p.blingId === item.id) && !item.conflict;
-    return { ...item, classification: item.conflict || item.ambiguous || item.unkeyed ? 'unknown' as const : final ? 'product' as const : tags.get(item) };
+    const savedClassification = tags.get(item);
+    const conflict = item.conflict || item.ambiguous || item.unkeyed || !item.sku.trim() ||
+      !Number.isSafeInteger(item.id) || item.id <= 0 || (p?.blingId && p.blingId !== item.id) ||
+      (linked.has(item.id) && linked.get(item.id) !== item.sku) ||
+      (savedClassification !== 'supply' && (tags.supplies.has(item.sku) || tags.byId(item.id)?.value === 'supply')) ||
+      (savedClassification !== 'semi' && (tags.semiBySku.has(item.sku) || tags.byId(item.id)?.value === 'semi')) ||
+      (savedClassification === 'semi' && item.format !== 'S') ||
+      (p?.semiAccount && (p.semiAccount !== account() || savedClassification !== 'semi'));
+    // A marcação gravada é independente da categoria exibida. O padrão automático
+    // não grava eventos nem tira o item da próxima importação de tags.
+    if (conflict || !state || (!supplies && !p && savedClassification === 'unknown')) {
+      return { ...item, classification: 'unknown' as const, excludedFromInventory: true };
+    }
+    const fallback: ItemClass = supplyCodes.has(item.sku) ? 'supply' : item.active ? 'product' : 'unknown';
+    const classification = p ? (p.semiAccount ? 'semi' as const : 'product' as const) : savedClassification === 'unknown' ? fallback : savedClassification;
+    return { ...item, classification, savedClassification };
   });
   return {
     canSend: admin && sendEnabled(),
@@ -133,7 +153,7 @@ function kitParts(state: State, kit: Awaited<ReturnType<typeof verifiedProduct>>
     const piece = state.products.find((r) => r.blingId === Number(component.produto?.id));
     const quantity = Number(component.quantidade);
     check(
-      piece?.kind === 'final' && Number.isSafeInteger(quantity) && quantity > 0,
+      piece?.kind === 'final' && !piece.semiAccount && Number.isSafeInteger(quantity) && quantity > 0,
       'Kit com componente sem vínculo ou quantidade inválida.',
     );
     parts.set(piece.sku, (parts.get(piece.sku) ?? 0) + quantity);
@@ -200,10 +220,16 @@ async function evidence(state: State, c: Command): Promise<Evidence> {
   if (c.action === 'classify') {
     const { catalog } = await readFinishedCatalog(true);
     const rows = new Map(catalog.map((item) => [item.id, item]));
+    const localCodes = c.value === 'semi' ? new Set((await localSupplies()).map(s => s.codigo?.trim())) : null;
     for (const { id, sku } of c.items) {
       const row = rows.get(id);
       check(row && row.sku === sku && !row.ambiguous && !row.conflict && !row.unkeyed,
         'Confira o ID e o SKU de cada item. Códigos ausentes, alterados ou repetidos exigem revisão.');
+      if (c.value === 'semi') {
+        check(row.active && row.format === 'S' && sku.length <= 100,
+          'Selecione apenas itens simples ativos com SKU de até 100 caracteres.');
+        check(!localCodes?.has(sku), 'O SKU já possui controle de insumo. Revise o cadastro antes de classificar.');
+      }
     }
     return proof;
   }
@@ -244,6 +270,12 @@ async function evidence(state: State, c: Command): Promise<Evidence> {
   }
   if (c.action === 'print' || c.action === 'undo') return proof;
   if (c.action === 'configure') {
+    if (c.blingId && c.owner === 'local' && classifications(state.events, proof.account).semiBySku.get(c.sku) === c.blingId) {
+      const { catalog } = await readFinishedCatalog(true);
+      const item = catalog.find(p => p.id === c.blingId && p.sku === c.sku);
+      check(item?.active && !item.ambiguous && !item.conflict && item.format === 'S', 'Confira o semiacabado.');
+      return { ...proof, item, kind: 'final' };
+    }
     if (c.blingId) {
       const kit = await verifiedProduct(c.sku, c.blingId);
       Object.assign(proof, kit);
