@@ -127,5 +127,5 @@ export async function readFinishedCatalog(includeCost: boolean) {
       physical: reliable ? row.saldoFisicoTotal : null, virtual: reliable ? row.saldoVirtualTotal : null,
       asOf: row?.virtualAsOf || item.asOf, physicalAsOf: row?.physicalAsOf ?? null, source: row?.source };
   });
-  return {catalog, warnings: snapshot.warnings};
+  return { catalog, catalogAsOf: cached?.asOf, warnings: snapshot.warnings };
 }

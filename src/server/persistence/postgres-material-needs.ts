@@ -4,7 +4,7 @@ import type { MaterialOrder, NeedsQuery, PlannedItem, Recipe } from '@/lib/pcp/m
 import { OperationError } from '@/server/operations/common';
 import { executedStepsSql } from './production-time-cost';
 import { postgresOnlyRepository } from './source';
-import { cutParts, groupBySku, sheetComponents, SHEETS_SQL } from './postgres-pcp-parts';
+import { cutGroupSql, cutParts, groupBySku, sheetComponents, SHEETS_SQL } from './postgres-pcp-parts';
 
 const recipeSql = `jsonb_build_object('sku',s.sku,'code',s.code,'base',s.base_quantity,
   'materials',coalesce(s.extras->'brSteelMaterials','[]'::jsonb))`;
@@ -38,7 +38,7 @@ async function preview(client: PoolClient, items: PlannedItem[], cut: boolean): 
     if (!sheet || sheet.sku !== item.sku || !sheet.step_count)
       throw new OperationError('STALE', 'Revise a ficha e o roteiro de ' + item.sku + '.', 409);
     const parts = cutParts(components?.get(item.sheetId) ?? [], bySku, item.quantity, Number(sheet.base_quantity));
-    return [item, ...parts];
+    return parts.length ? parts : [item];
   });
   const recipes = (await client.query(`select s.id, ${recipeSql} recipe from brsteel_pcp.product_sheets s
     where s.id = any($1::uuid[])`, [expanded.map(i => i.sheetId)])).rows;
@@ -46,7 +46,7 @@ async function preview(client: PoolClient, items: PlannedItem[], cut: boolean): 
   return expanded.map(i => ({ sku: i.sku, quantity: i.quantity, recipe: indexed.get(i.sheetId) ?? null }));
 }
 
-export const orderMaterials = postgresOnlyRepository((pool: Pool) => ({
+export const createOrderMaterialsRepository = (pool: Pool) => ({
   async read(input: NeedsQuery): Promise<MaterialOrder[]> {
     if (input.scope === 'preview') {
       const client = await pool.connect();
@@ -70,9 +70,11 @@ export const orderMaterials = postgresOnlyRepository((pool: Pool) => ({
       from brsteel_pcp.production_orders o
       left join brsteel_pcp.production_order_batches b on b.id=o.batch_id
       left join brsteel_pcp.product_sheets s on s.id=o.sheet_id
-      where ${filter} order by o.number`, input.scope === 'open' ? [] : [input.id])).rows;
+      where ${filter} and not ${cutGroupSql} order by o.number`, input.scope === 'open' ? [] : [input.id])).rows;
     if (!rows.length && input.scope !== 'open') throw new OperationError('NOT_FOUND', 'Ordem ou lote não encontrado.', 404);
     return rows.map(r => ({ id: r.id, status: r.status, state: r.material_state, costSteps: r.cost_steps, losses: Number(r.losses), number: Number(r.number), sku: r.sku, quantity: Number(r.quantity),
       recipe: r.frozen ?? r.current_recipe, legacy: !r.frozen && !!r.current_recipe }));
   },
-}));
+});
+
+export const orderMaterials = postgresOnlyRepository(createOrderMaterialsRepository);

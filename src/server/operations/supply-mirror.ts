@@ -6,7 +6,7 @@ import type { SupplyCandidates, SupplyControl, SupplyMirror } from '@/types/supp
 import type { AccessContext } from '@/server/access/types';
 import { finished } from '@/server/persistence/finished';
 import { suppliesWriteRepository } from '@/server/persistence/supplies-write';
-import { account, supplyBalances } from '@/server/integrations/finished-bling';
+import { account, readBlingBalances } from '@/server/integrations/finished-bling';
 import { supplySkuSchema } from './supplies';
 import { readFinishedCatalog } from './stock';
 import { withSupplyGuard } from '@/server/persistence/material-release';
@@ -72,7 +72,7 @@ async function readMirror(ctx: AccessContext, includeCost: boolean, production =
   });
   const pending = rows.filter((r) => !r.parent && !r.unavailable && !r.locations.length);
   if (pending.length && !process.env.FIRESTORE_EMULATOR_HOST) {
-    const balances = await supplyBalances(pending.map((r) => r.id)).catch(() => null);
+    const balances = await readBlingBalances(pending.map((r) => r.id), 'supplies').catch(() => null);
     if (!balances || balances.size !== pending.length)
       warnings.push('Leitura por depósito incompleta. Confira as datas dos saldos disponíveis.');
     for (const row of pending) {

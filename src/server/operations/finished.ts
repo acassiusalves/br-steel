@@ -18,7 +18,8 @@ import {
   type Command,
   type Product,
 } from '@/lib/finished/model';
-import { account, deposits, verifiedProduct } from '@/server/integrations/finished-bling';
+import { eligibleForInventory } from '@/lib/finished/inventory';
+import { account, deposits, inventoryBalances, verifiedProduct } from '@/server/integrations/finished-bling';
 import { createBlingSalesOrderReader } from '@/server/integrations/bling-sales-orders';
 import { blingGetWithoutRefresh, sendFinishedEntry } from '@/server/integrations/bling';
 import { readFinishedCatalog, invalidateProductStockCache } from './stock';
@@ -102,7 +103,7 @@ export async function overview(ctx: AccessContext, params: URLSearchParams): Pro
   const supplyCodes = new Set(supplies?.map(s => s.codigo?.trim()).filter(Boolean));
   const registered = new Map(state?.products.map(p => [p.sku, p]));
   const linked = new Map(state?.products.filter(p => p.blingId).map(p => [p.blingId, p.sku]));
-  const catalog = (items?.catalog ?? []).map(item => {
+  const catalog: Overview['catalog'] = (items?.catalog ?? []).map(item => {
     const p = registered.get(item.sku);
     const savedClassification = tags.get(item);
     const conflict = item.conflict || item.ambiguous || item.unkeyed || !item.sku.trim() ||
@@ -121,6 +122,28 @@ export async function overview(ctx: AccessContext, params: URLSearchParams): Pro
     const classification = p ? (p.semiAccount ? 'semi' as const : 'product' as const) : savedClassification === 'unknown' ? fallback : savedClassification;
     return { ...item, classification, savedClassification };
   });
+  if (params.get('view') === 'inventory' && state) {
+    const pending = catalog.filter(item => eligibleForInventory(item) && !registered.has(item.sku) &&
+      !linked.has(item.id) && !item.locations);
+    if (pending.length) {
+      const rows = await inventoryBalances(pending.map(item => item.id), items?.catalogAsOf).catch(() => null);
+      if (!rows || pending.some(item => !rows.get(item.id)?.locations.length))
+        warnings.push('Saldos por depósito incompletos. O filtro pode omitir itens sem leitura.');
+      for (const item of pending) {
+        const row = rows?.get(item.id);
+        if (!row) continue;
+        item.locations = row.locations;
+        if (item.physical == null && row.physical != null) {
+          item.physical = row.physical;
+          item.physicalAsOf = row.asOf;
+        }
+        if (item.virtual == null && row.virtual != null) {
+          item.virtual = row.virtual;
+          item.asOf = row.asOf;
+        }
+      }
+    }
+  }
   return {
     canSend: admin && sendEnabled(),
     admin,

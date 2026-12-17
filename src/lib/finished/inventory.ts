@@ -44,7 +44,7 @@ function quantify(position: Position, admin: boolean) {
   return { ...position, tracked, difference, cents, missing };
 }
 
-function eligible(item: CatalogItem) {
+export function eligibleForInventory(item: CatalogItem) {
   return item.active && item.format !== 'V' && !item.conflict && !item.ambiguous && !item.unkeyed &&
     !!item.sku.trim() && item.classification !== 'supply' && !item.excludedFromInventory;
 }
@@ -86,13 +86,13 @@ export function inventoryView(data: Overview, filters: Filters) {
       account: p.account, owner: p.owner, deposit: p.deposit, warehouse: 'Dep. ' + p.deposit,
       physical: p.owner === 'local' ? lots.reduce((n, l) => n + l.remaining, 0) : balance?.physical ?? null,
       virtual: balance?.virtual ?? null, lots, category: semi ? 'semi' : 'finished', transit: !!p.transit,
-      catalogCost: balance && item && item.id === p.blingId && eligible(item) ? item.cost : undefined,
+      catalogCost: balance && item && item.id === p.blingId && eligibleForInventory(item) ? item.cost : undefined,
     });
   }
 
   // Sem cadastro operacional, mostrar somente a leitura, sem criar produto ou lote.
   for (const item of data.ledger ? data.catalog : []) {
-    if ((item.classification === 'semi') !== semi || !eligible(item) || products.has(item.sku) || linked.has(item.id)) continue;
+    if ((item.classification === 'semi') !== semi || !eligibleForInventory(item) || products.has(item.sku) || linked.has(item.id)) continue;
     for (const d of item.locations ?? []) deposits.set(d.id, d.name);
     const location = depot ? item.locations?.find(d => String(d.id) === depot) : undefined;
     if (depot && !location) continue;

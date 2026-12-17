@@ -1218,3 +1218,69 @@ test('finalizar partes em grupo: as partes e a mãe concluem, tudo ou nada (cham
   await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id, stepId: first.stepId }], asAdmin), /mais de uma vez/);
   await assert.rejects(kanban.finishMany([{ orderId: first.id, stepId: first.stepId }, { orderId: first.id.toUpperCase(), stepId: first.stepId }], asAdmin), /mais de uma vez/);
 });
+
+test('corte sem saldo inicial recebe o lote da última parte e deixa os materiais da montagem na OP semanal', async () => {
+  const { createPostgresProductionOrderRepository } = await import('@/server/persistence/postgres-pcp-orders');
+  const { createPostgresKanbanRepository } = await import('@/server/persistence/postgres-pcp-kanban');
+  const { account } = await import('@/server/integrations/finished-bling');
+  const orders = createPostgresProductionOrderRepository(writerPool);
+  const kanban = createPostgresKanbanRepository(writerPool);
+  const admin = { ...actor, isAdmin: true };
+  const op = (await repo.read()).data.operations.find(o => o.name === 'Cortar')!;
+  await repo.saveWorker(null, { name: 'Corte de telas', kind: 'Cortador', badge: '8241',
+    active: true, userId: null, operationIds: [op.id] }, actor);
+  const part = 'SEMI-82';
+  const sku = 'MONTAGEM-82';
+  const sheet = { status: 'aberto' as const, baseQuantity: 1, lineId: null,
+    steps: [{ operationId: op.id, predecessorOperationId: null, plannedMinutes: null, notes: null }] };
+  await repo.saveSheet(null, { ...sheet, code: 'COR-82', sku: part, name: part, components: [] }, actor);
+  const sheetId = (await repo.saveSheet(null, { ...sheet, code: 'MON-82', sku, name: sku,
+    components: [{ componentSku: part, quantity: 2, componentName: null, operationId: null }],
+    materials: [{ sku: part, name: part, quantity: 2, unit: 'UN', operationId: null,
+      ref: JSON.stringify(['semi', account(), 8241]) }] }, actor)).data.id;
+  await pool.query('insert into brsteel_finished.products(sku,body) values ($1,$2)', [part, {
+    sku: part, name: part, kind: 'final', owner: 'local', account: 'local', semiAccount: account(), deposit: 5, parts: [],
+  }]);
+  const item = { sku, sheetId, quantity: 3 };
+  const input = { ...item, urgent: false, notes: null };
+  const batch = (await orders.createManualOrder({ ...input, kind: 'corte' }, actor)).data;
+  const family = (await orders.listOrders(batch.batchId)).data;
+  const child = family.find(o => o.parentOrderId)!;
+  const mother = child.parentOrderId!;
+  const cards = async () => (await kanban.board(admin)).data.cards;
+  const step = (await cards()).find(c => c.id === child.id)!.steps[0];
+  await kanban.move(child.id, op.phaseId, admin, '8241');
+  const finish = () => kanban.finish(child.id, step.id, { lossQuantity: 0, lossReasonId: null, notes: null }, admin);
+  await finish();
+  await assert.rejects(finish);
+  const done = (await cards()).filter(c => c.id === mother || c.id === child.id);
+  assert.equal(done.length, 2);
+  assert.ok(done.every(c => c.column === 'concluido' && !c.hasMaterials));
+  const lots = (await pool.query('select body from brsteel_finished.lots where sku=$1', [part])).rows;
+  assert.deepEqual(lots.map(l => [l.body.op, l.body.remaining, l.body.automatic]), [[child.id, 6, true]]);
+
+  const { createOrderMaterialsRepository } = await import('@/server/persistence/postgres-material-needs');
+  const needs = createOrderMaterialsRepository(writerPool);
+  const preview = (cut: boolean) => needs.read({ scope: 'preview', cut, items: [item] });
+  assert.deepEqual((await preview(true)).map(o => [o.sku, o.quantity]), [[part, 6]]);
+  assert.deepEqual((await preview(false)).map(o => o.sku), [sku]);
+  assert.deepEqual((await needs.read({ scope: 'order', id: mother })).map(o => o.id), [child.id]);
+  assert.deepEqual((await needs.read({ scope: 'batch', id: batch.batchId })).map(o => o.id), [child.id]);
+
+  const { createProductionCostsRepository } = await import('@/server/persistence/postgres-production-costs');
+  const costs = await createProductionCostsRepository(writerPool).completed('2000-01-01', '2100-01-01');
+  assert.deepEqual(costs.filter(o => o.sku === part || o.sku === sku).map(o => o.number), [child.number]);
+
+  const weekly = (await orders.createManualOrder({ ...input, kind: 'semanal' }, actor)).data;
+  const assembly = (await orders.listOrders(weekly.batchId)).data[0];
+  await assert.rejects(kanban.move(assembly.id, op.phaseId, admin, '8241'), /reserve os insumos/);
+
+  const soloSku = 'CORTE-AVULSO-82';
+  const soloSheet = (await repo.saveSheet(null, { ...sheet, code: 'AVU-82', sku: soloSku, name: soloSku,
+    components: [], materials: [{ sku: 'CHAPA-82', name: 'Chapa', quantity: 1, unit: 'UN', operationId: null,
+      ref: JSON.stringify(['local', 'chapa-82']) }] }, actor)).data.id;
+  const solo = (await orders.createManualOrder({ ...input, kind: 'corte', sku: soloSku, sheetId: soloSheet }, actor)).data;
+  assert.equal(solo.childCount, 0);
+  const standalone = (await orders.listOrders(solo.batchId)).data[0];
+  await assert.rejects(kanban.move(standalone.id, op.phaseId, admin, '8241'), /reserve os insumos/);
+});

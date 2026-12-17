@@ -2,6 +2,7 @@ import 'server-only';
 import type { MaterialState } from '@/lib/pcp/material-release';
 import { finishedWriteLock, receiveCompletedOrder } from './finished';
 import { finishExecution, startExecution } from './production-time-cost';
+import { cutGroupSql } from './postgres-pcp-parts';
 import { checkMaterials } from './material-release';
 import type { Pool, PoolClient } from 'pg';
 import { OperationError, result } from '@/server/operations/common';
@@ -67,11 +68,14 @@ type OrderStepRow = { id: string; operation_id: string; phase_id: string; positi
 const PARTS_SQL = `(select json_build_object('total', count(*), 'open', count(*) filter (where c.status in ('a_produzir', 'produzindo', 'suspenso')),
     'concluded', count(*) filter (where c.status = 'concluido')) from brsteel_pcp.production_orders c where c.parent_order_id = o.id) parts`;
 
+const hasMaterialsSql = `not ${cutGroupSql} and exists (
+  select 1 from brsteel_pcp.production_order_batches b where b.id=o.batch_id and
+    jsonb_array_length(b.params->'brSteelRecipes'->(o.sheet_id::text)->'materials') > 0) as has_materials`;
+
 /** Lê a OP com suas OS no formato das regras, numa consulta só. `lock` trava a OP para a gravação. */
 async function loadOrder(db: Queryable, orderId: string, lock: boolean): Promise<KanbanOrder & { id: string; parentId: string | null; label: string; materials: MaterialState | null; requiresMaterials: boolean }> {
   const order = (await db.query(`select o.status, o.phase_id, o.quantity, o.kind, o.parent_order_id, o.number, o.iapp_number, ${PARTS_SQL}, o.material_state,
-      exists (select 1 from brsteel_pcp.production_order_batches b where b.id=o.batch_id and
-        jsonb_array_length(b.params->'brSteelRecipes'->(o.sheet_id::text)->'materials') > 0) has_materials,
+      ${hasMaterialsSql},
       (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total,
       coalesce((select json_agg(json_build_object('id', t.id, 'operation_id', t.operation_id, 'phase_id', op.phase_id, 'position', t.position,
           'status', t.status, 'worker_id', t.worker_id, 'predecessor_step_id', t.predecessor_step_id, 'waiting', t.waiting,
@@ -307,15 +311,13 @@ export function createPostgresKanbanRepository(pool: Pool): KanbanRepository {
                   and l.body->>'status'<>'void'), '[]'::json)
             end receipts from (
             select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
-              exists (select 1 from brsteel_pcp.production_order_batches b where b.id=o.batch_id and
-                jsonb_array_length(b.params->'brSteelRecipes'->(o.sheet_id::text)->'materials') > 0) has_materials,
+              ${hasMaterialsSql},
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
               (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total, ${PARTS_SQL}
             from brsteel_pcp.production_orders o where o.status in ('a_produzir', 'produzindo')
             union all
             select * from (select o.id, o.number, o.iapp_number, o.kind, o.sku, o.description, o.quantity, o.status, o.phase_id, o.created_at, o.updated_at,
-              exists (select 1 from brsteel_pcp.production_order_batches b where b.id=o.batch_id and
-                jsonb_array_length(b.params->'brSteelRecipes'->(o.sheet_id::text)->'materials') > 0) has_materials,
+              ${hasMaterialsSql},
               o.priority, o.origin, o.bling_order_number, (select m.number from brsteel_pcp.production_orders m where m.id = o.parent_order_id) parent_number,
               (select coalesce(sum(quantity), 0) from brsteel_pcp.production_order_losses l where l.order_id = o.id) loss_total, ${PARTS_SQL}
               from brsteel_pcp.production_orders o where o.status = 'concluido' order by o.updated_at desc, o.number desc limit 50) done

@@ -3,9 +3,10 @@ import type { Pool } from 'pg';
 import { orderCost } from '@/lib/pcp/material-cost';
 import type { CostOrder } from '@/lib/pcp/cost-dashboard';
 import { executedStepsSql } from './production-time-cost';
+import { cutGroupSql } from './postgres-pcp-parts';
 import { postgresOnlyRepository } from './source';
 
-export const productionCosts = postgresOnlyRepository((pool: Pool) => ({
+export const createProductionCostsRepository = (pool: Pool) => ({
   async completed(from: string, to: string): Promise<CostOrder[]> {
     // A data do movimento é estável mesmo quando a conferência de estoque atualiza a ordem.
     // Uma linha por OP, inclusive em perda total ou recebimentos parciais.
@@ -38,7 +39,7 @@ export const productionCosts = postgresOnlyRepository((pool: Pool) => ({
         ) as consumed_lots
       from done d join brsteel_pcp.production_orders o on d.order_id=o.id
       left join brsteel_pcp.production_order_batches b on b.id=o.batch_id
-      where o.status='concluido'
+      where o.status='concluido' and not ${cutGroupSql}
         and d.completed >= ($1::date::timestamp at time zone 'America/Sao_Paulo')
         and d.completed < (($2::date + 1)::timestamp at time zone 'America/Sao_Paulo')
       order by d.completed desc, o.number desc`, [from, to]);
@@ -51,4 +52,6 @@ export const productionCosts = postgresOnlyRepository((pool: Pool) => ({
         lots: row.lots, consumedLots: row.consumed_lots, settled, cost };
     });
   },
-}));
+});
+
+export const productionCosts = postgresOnlyRepository(createProductionCostsRepository);

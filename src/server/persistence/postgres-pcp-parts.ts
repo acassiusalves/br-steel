@@ -4,6 +4,11 @@ import { componentQuantity, pickSheet, type SheetOption } from '@/lib/pcp/op-gen
 
 type Row = Record<string, unknown>;
 
+// A mãe de corte agrupa as partes. Só a montagem semanal consome a receita do produto.
+// Preserve ordens antigas que já têm reservas ou consumo para conferência e baixa.
+export const cutGroupSql = `(o.kind='corte' and o.material_state is null and exists
+  (select 1 from brsteel_pcp.production_orders child where child.parent_order_id=o.id))`;
+
 export const SHEETS_SQL = `select s.id, s.code, s.sku, s.name, s.base_quantity,
   (select count(*)::int from brsteel_pcp.product_sheet_steps t where t.sheet_id = s.id) step_count
   from brsteel_pcp.product_sheets s where s.status in ('aberto', 'aberto_avulso')`;

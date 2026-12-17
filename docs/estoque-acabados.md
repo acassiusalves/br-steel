@@ -12,6 +12,8 @@ A tela requer acesso web a Estoque. Receber uma OP exige perfil de gestão ou op
 
 A aba **Estoque** abre em todos os depósitos. Ela reúne o controle local e o espelho do Bling por SKU, inclusive quando ainda não há lote. O controle local soma apenas lotes ativos. Para o controle Bling, a quantidade física vem do depósito configurado. Nos itens sem cadastro operacional, a grade usa o total do catálogo ou a leitura do depósito selecionado, quando disponível. Um valor ausente permanece sem informação. O saldo virtual aparece separadamente.
 
+Para os itens sem cadastro operacional, a consulta busca os depósitos em grupos de até 50 produtos e reaproveita a leitura da mesma conta e catálogo por até cinco minutos. Se a leitura falhar, a grade avisa que o filtro pode omitir itens. O saldo geral continua disponível em **Todos os depósitos** quando informado.
+
 Um lote do Bling detalha o saldo. A grade mostra a diferença entre o físico e os lotes ativos, sem somá-los. A impressão por lote exige lote disponível. Quando todos os lotes cobrem o saldo e têm custo, a grade usa seus custos. Para saldos do Bling sem lote, o custo do cadastro é uma referência identificada na tela.
 
 Os filtros de origem, depósito, classificação e busca atuam sobre a grade e os indicadores. **Produto automático** inclui os itens elegíveis do Bling, mesmo fora da linha oficial de fabricação. **Produto marcado manualmente** mostra as escolhas explícitas em Produtos. **Acabado cadastrado** lista os produtos com controle operacional configurado. Insumos, pais de variações e kits virtuais cadastrados ficam fora dos totais de acabados. A capacidade dos kits permanece na seção de saldos por produto.
@@ -21,6 +23,8 @@ Os filtros de origem, depósito, classificação e busca atuam sobre a grade e o
 Em **Produtos**, selecione um item simples ativo com SKU único, clique em **Classificar** e escolha **Semiacabado**. A aba **Estoque → Semiacabados** mostra o saldo inclusive sem lote. A peça fica fora dos totais de acabados, de Insumos e do picking de vendas, inclusive como destino de uma associação ou componente de kit.
 
 Na Engenharia, a peça pode ter ficha própria e ser material de outra ficha. A estrutura de componentes continua gerando as OPs de corte. Para reservar e consumir a peça, adicione-a em **Materiais da ficha**. Se já estiver na estrutura, a quantidade total por base deve coincidir. A classificação preserva as fichas e OPs existentes.
+
+Quando a OP de corte gera partes, a OP-mãe apenas agrupa essas partes e conclui automaticamente ao terminar a última. A previsão, a reserva e os custos do corte consideram as partes. A OP semanal reserva e consome os materiais da montagem. Uma OP de corte sem partes continua exigindo os materiais da própria ficha. Ordens antigas com reservas ou consumo registrado mantêm a conferência desses materiais.
 
 Para usar lotes, configure a origem e o depósito no cadastro do item antes de concluir a OP. Uma OP de corte vinculada à montagem pode gerar um lote com a quantidade líquida, com impressão em Etiquetas. A baixa por OP consome os lotes ativos mais antigos primeiro, em unidades inteiras. Com controle Bling, a reserva respeita o saldo do depósito e os lotes disponíveis. O consumo permanece pendente de conciliação com o espelho. A baixa da OP não envia movimentações ao Bling.
 

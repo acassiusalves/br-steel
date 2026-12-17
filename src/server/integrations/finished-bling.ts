@@ -71,28 +71,53 @@ export async function verifiedProduct(sku: string, id: number) {
   return { item: item(matches[0]), kind, components: row.estrutura?.componentes ?? [] };
 }
 type Reading = { saldoFisicoTotal?: number; saldoVirtualTotal?: number; produto: { id: number }; depositos?: { id: number; saldoFisico?: number; saldoVirtual?: number }[] };
-// Só os IDs classificados como insumos. A prévia offline já traz saldos por depósito.
-export async function supplyBalances(ids: number[]) {
+export async function readBlingBalances(ids: number[], mode: 'inventory' | 'supplies') {
   const balances = new Map<number, { physical: number | null; virtual: number | null; asOf: string;
     locations: import('@/types/supply').SupplyLocation[] }>();
-  if (process.env.FIRESTORE_EMULATOR_HOST) return balances;
   for (let start = 0; start < ids.length; start += 50) {
     const batch = ids.slice(start, start + 50);
     const query = new URLSearchParams();
     for (const id of batch) query.append('idsProdutos[]', String(id));
-    const rows = (await get(BASE + '/estoques/saldos?' + query)).data as Reading[];
-    if (!Array.isArray(rows)) return fail();
+    let rows: Reading[];
+    try {
+      rows = (await get(BASE + '/estoques/saldos?' + query)).data as Reading[];
+      if (!Array.isArray(rows)) return fail();
+    } catch (error) {
+      // Preserve os grupos já lidos na grade. A falta de IDs gera aviso e impede cache.
+      if (mode === 'inventory' && balances.size) break;
+      throw error;
+    }
     for (const id of batch) {
       const matches = rows.filter((r) => Number(r.produto?.id) === id);
       if (matches.length !== 1) continue;
       const row = matches[0];
       const locations = (row.depositos ?? []).filter((d) => Number.isSafeInteger(d.id) && d.id > 0)
         .map((d) => ({ id: d.id, name: 'Depósito ' + d.id, physical: valid(d.saldoFisico), virtual: valid(d.saldoVirtual) }));
+      if (new Set(locations.map(d => d.id)).size !== locations.length) continue;
       balances.set(id, { physical: valid(row.saldoFisicoTotal), virtual: valid(row.saldoVirtualTotal),
         asOf: new Date().toISOString(), locations });
     }
   }
   return balances;
+}
+
+// A grade compartilha a leitura por catálogo e conta. Reservas e movimentações
+// continuam consultando o saldo do depósito vinculado sem usar este cache.
+let inventoryCache: { key: string; expires: number; reading: ReturnType<typeof readBlingBalances> } | undefined;
+
+export async function inventoryBalances(ids: number[], catalogAsOf?: string) {
+  const key = JSON.stringify([account(), catalogAsOf, ids]);
+  if (inventoryCache?.key === key && inventoryCache.expires > Date.now()) return inventoryCache.reading;
+  const reading = readBlingBalances(ids, 'inventory');
+  inventoryCache = { key, expires: Date.now() + 300_000, reading };
+  try {
+    const rows = await reading;
+    if (rows.size !== ids.length && inventoryCache?.reading === reading) inventoryCache = undefined;
+    return rows;
+  } catch (error) {
+    if (inventoryCache?.reading === reading) inventoryCache = undefined;
+    throw error;
+  }
 }
 
 export async function deposits(products: Product[]) {
